@@ -1,0 +1,23 @@
+{
+  "id": "columbia",
+  "name": "Columbia",
+  "version": "1.0.0",
+  "author": "Pagella Studio",
+  "repository": "pagella-studio/columbia",
+  "description": "工作区写作助手。安静地观察、思考，然后落笔。",
+  "releaseNotes": "首个开源版本。",
+  "changelog": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-27",
+      "summary": "首个开源版本",
+      "items": [
+        { "tag": "feat", "text": "接入原生 ACP 协议，支持 Antigravity CLI、Codex CLI 与 DeepSeek Harness 本地后端" },
+        { "tag": "feat", "text": "自动感知当前母版排版参数与引用规则，支持流式思考卡片、多命令、任意文件附件与上下文用量指示" },
+        { "tag": "feat", "text": "支持行内改写差异审查、会话智能命名、自定义 agent.md 与安全文件撤回检查点" }
+      ]
+    }
+  ],
+  "main": "main.js",
+  "style": "styles.css"
+}

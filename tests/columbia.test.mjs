@@ -1,0 +1,723 @@
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+// Exercise the shipped IIFE without adding a debug API to the desktop plugin.
+const src = readFileSync(new URL("../main.js", import.meta.url), "utf8");
+const target = {};
+new Function("exports", src.replace("exports.activate = ", [
+  "exports.test = { normalizeSettings, scopeOf, readSnapshot, sealCheckpoint, planRewind,",
+  "trackFile, trackTool, codexArgs, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
+  "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
+  "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE,",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions };",
+  "exports.activate = ",
+].join("\n")))(target);
+const plugin = target.test;
+const defaults = plugin.normalizeSettings(null).providers;
+
+function fixture() {
+  const state = { root: "C:/A", files: { "C:/A/sample.md": "before" }, tabs: [], db: new Map(), skippedCount: 0 };
+  const api = {
+    editor: { getSnapshot: () => null },
+    workspace: {
+      getFolders: () => [state.root], getOpenTabs: () => state.tabs,
+      snapshotMarkdown: async () => ({ files: state.files, skippedCount: state.skippedCount }),
+    },
+    storage: { get: async k => state.db.get(k), set: async (k,v) => state.db.set(k, v) },
+    notify: () => {},
+  };
+  const scope = plugin.scopeOf({ cwd: state.root, folders: [state.root] });
+  const session = { id: "s", messages: [] };
+  const begin = async () => {
+    const message = { id: "m" + session.messages.length, role: "user", scope };
+    session.messages.push(message);
+    return {
+      edited: new Set(), scope, message, session, cwd: state.root,
+      baseline: await plugin.readSnapshot(api, state.root),
+    };
+  };
+  const plan = () => plugin.planRewind(api, session, session.messages);
+  const edit = async (text) => {
+    const run = await begin();
+    plugin.trackTool(run, "edit", { file_path: "sample.md" });
+    state.files["C:/A/sample.md"] = text;
+    await plugin.sealCheckpoint(api, run);
+  };
+  return { api, state, begin, plan, edit, session };
+}
+
+test("only confirmed file tools are reversible, never unrelated tabs or files", async () => {
+  const { api, state, begin, plan } = fixture();
+  const run = await begin();
+  state.files["C:/A/manual.md"] = "unrelated";
+  state.files["C:/A/generated.md"] = "created";
+  delete state.files["C:/A/sample.md"];
+  state.tabs = [{ path: "C:/B/notes.md" }];
+  plugin.trackTool(run, "write", { file_path: "generated.md" });
+  plugin.trackTool(run, "delete", { path: "C:\\A\\sample.md" });
+  plugin.trackTool(run, "read", { path: "manual.md" });
+  plugin.trackFile(run, "../B/notes.md");
+  await plugin.sealCheckpoint(api, run);
+  assert.deepEqual((await plan()).changes, [
+    { path: "C:/A/sample.md", before: "before", after: null },
+    { path: "C:/A/generated.md", before: null, after: "created" },
+  ]);
+  assert.equal((await plan()).untracked,true);
+  assert.equal(run.baseline,null);
+});
+
+test("a different workspace, manual disk edits and unsaved tabs all block file restoration", async () => {
+  const { state, edit, plan } = fixture();
+  await edit("after");
+  state.root = "C:/B";
+  assert.equal((await plan()).changes,undefined);
+  state.root = "C:/A";
+  state.tabs.push({path:"C:\\A\\sample.md",dirty:true});
+  assert.equal((await plan()).changes,undefined);
+  state.tabs = [];
+  state.files["C:/A/sample.md"] = "manual";
+  assert.equal((await plan()).changes,undefined);
+});
+
+test("multi-turn rewind verifies the entire version chain", async () => {
+  const f = fixture();
+  await f.edit("one"); await f.edit("two");
+  assert.deepEqual((await f.plan()).changes,[{path:"C:/A/sample.md",before:"before",after:"two"}]);
+  f.state.files["C:/A/sample.md"] = "manual";
+  await f.edit("three");
+  assert.equal((await f.plan()).changes,undefined);
+});
+
+test("incomplete scans, missing storage and damaged checkpoints fail closed", async () => {
+  const { state, edit, plan, api } = fixture();
+  await edit("updated");
+  state.skippedCount = 1;
+  await assert.rejects(plan,/扫描不完整/);
+  state.skippedCount = 0;
+  const record = [...state.db.values()][0];
+  record.messageId = "unrelated";
+  await assert.rejects(plan,/检查点/);
+  state.db.clear();
+  await assert.rejects(plan,/检查点/);
+  api.storage.get = async () => { throw Error("I/O"); };
+  await assert.rejects(plan,/I\/O/);
+});
+
+test("untraceable edits and legacy snapshots cannot trigger deletion", async () => {
+  const { state, begin, api, plan, session } = fixture();
+  const run = await begin();
+  state.files["C:/A/new.md"] = "manual";
+  await plugin.sealCheckpoint(api,run);
+  assert.equal(state.db.size,0);
+  assert.equal((await plan()).changes,undefined);
+  delete session.messages[0].scope;
+  assert.equal((await plan()).changes,undefined);
+});
+
+test("explicit sandbox on initial, resumed, one-shot and naming calls", () => {
+  for (const permission of ["read-only", "workspace-write", "danger-full-access"]) {
+    for (const id of ["", "thread"]) {
+      for (const inline of [true,false]) {
+        const args = plugin.codexArgs({permission}, "D:/单位 文稿", id, inline);
+        assert.equal(args[args.indexOf("--sandbox")+1],inline?"read-only":permission);
+        assert.ok(!args.includes("--full-auto"));
+        assert.equal(args.at(-1),"-");
+        assert.equal(args.includes("resume"),Boolean(id));
+      }
+    }
+  }
+  assert.ok(plugin.deepseekArgs(defaults.deepseek,"",true,"").includes("read-only"));
+  assert.ok(plugin.agyRuntimeArgs(defaults.antigravity,true).includes("plan"));
+  assert.equal(plugin.normalizeSettings({providers:{codex:{permission:"invalid"}}}).providers.codex.permission,"read-only");
+});
+
+test("provider probe detects an incompatible Codex command even after --version succeeds", async () => {
+  const api = {process:{spawn:async ({args,onEvent}) => {
+    onEvent({type:"exit",code:args.includes("--version") ? 0 : 2});
+    return {kill:async()=>{}};
+  }}};
+  assert.equal((await plugin.probeProvider(api,"codex","codex")).ok,false);
+});
+
+test("prompt excludes other tabs and preserves explicitly replayed long history", () => {
+  const { state, api } = fixture();
+  state.tabs = [{id:"x",path:"D:/private.md",dirty:true,content:"PRIVATE_SENTINEL"}];
+  const messages = [{role:"user",content:"甲".repeat(20000)+"TAIL"}, {role:"assistant",content:"先前答复"},{role:"user",content:"current"}];
+  const prompt = plugin.buildChatPrompt(api,{replayHistory:true,messages},"current");
+  assert.ok(prompt.includes("TAIL") && prompt.includes("先前答复"));
+  assert.ok(!prompt.includes("PRIVATE_SENTINEL"));
+  assert.equal(prompt.split("current").length,2);
+  assert.ok(!plugin.buildChatPrompt(api,{replayHistory:false,messages},"current").includes("TAIL"));
+});
+
+test("one-shot task preserves Markdown whitespace and excludes Codex progress", async () => {
+  const { api } = fixture();
+  const text = "    example()\n\n";
+  api.process = {spawn:async ({onEvent})=>({kill:async()=>{},write:async()=>{},closeStdin:async()=>{
+    for (const message of ["progress",text]) onEvent({type:"stdout",line:JSON.stringify({type:"item.completed",item:{type:"agent_message",text:message}})});
+    onEvent({type:"stdout",line:JSON.stringify({type:"turn.completed"})});
+  }})};
+  assert.equal(await plugin.runOneShotTask(api,"codex","C:/A","mock"),text);
+});
+
+test("diff skips identical lines for long and mixed-newline documents", () => {
+  const lines = Array.from({length:1000},(_,i)=>String(i));
+  const original=lines.join("\r\n");
+  assert.ok(plugin.buildLineDiffOps(original,lines.join("\n")).every(op=>op.type==="same"));
+  lines[401]="modified";
+  const ops=plugin.buildLineDiffOps(original,lines.join("\n"));
+  assert.equal(ops.filter(op=>op.type!=="same").length,2);
+  assert.equal(ops.find(op=>op.type==="ins").newNo,402);
+});
+
+test("normalization reserves the built-in slot and preserves recovery metadata", () => {
+  const agentDocs=Array.from({length:20},(_,i)=>({id:"a"+i,name:"a"+i,content:"x".repeat(30001)}));
+  const result=plugin.normalizeSettings({agentDocs});
+  assert.equal(result.agentDocs.length,20);
+  assert.equal(result.agentDocs[0].builtin,true);
+  assert.ok(result.agentDocs.every(d=>d.content.length<=30000));
+  const session=plugin.normalizeSessions([{id:"one",scope:"A",messages:[
+    {id:"m",role:"user",scope:"A",checkpoint:"ready",content:"hello"},
+    {id:"r",role:"assistant",content:"",status:"running"},
+  ]}])[0];
+  assert.equal(session.messages[0].checkpoint,"ready");
+  assert.equal(session.messages[1].status,"error");
+});
+
+test("skill references support multiple names and skip Markdown math", () => {
+  assert.deepEqual(plugin.skillMentions("$one $two-2 与 $x + y$ 以及 $中文"), ["one","two-2","中文"]);
+  assert.deepEqual(plugin.skillMentions("$$\n$x + y\n$$ $5 $foo$"), []);
+});
+
+test("Antigravity uses one source of reasoning effort for chat and one-shot tasks", () => {
+  for (const inline of [false, true]) {
+    const model = "gemini-helium-low";
+    const explicit = plugin.agyRuntimeArgs({ ...defaults.antigravity, model, effort: "high" }, inline);
+    assert.equal(explicit[explicit.indexOf("--model") + 1], model);
+    assert.ok(!explicit.includes("--effort"));
+
+    const adjustable = plugin.agyRuntimeArgs({ ...defaults.antigravity, model: "gemini-helium", effort: "high" }, inline);
+    assert.equal(adjustable[adjustable.indexOf("--effort") + 1], "high");
+  }
+});
+
+test("added selections keep file line ranges and enter the chat prompt once", () => {
+  const { api } = fixture();
+  const markdown = "# 标题\n\n第一行\n需要解释的选区\n最后一行\n";
+  const selected = "需要解释的选区";
+  const from = markdown.indexOf(selected);
+  const snapshot = {
+    docId: "doc-1", path: "C:/A/notes.md", name: "notes.md", markdown,
+    selection: { from, to: from + selected.length, text: selected },
+    cursorLine: 4, dirty: false, isVirtual: false,
+  };
+  api.editor.getSnapshot = () => snapshot;
+  const context = plugin.buildChatContextAttachment(snapshot);
+  assert.equal(context.name, "notes.md");
+  assert.equal(context.startLine, 4);
+  assert.equal(context.endLine, 4);
+  assert.equal(context.chars, selected.length);
+  const prompt = plugin.buildChatPrompt(api, { messages: [] }, "请解释这段", "", [context]);
+  assert.ok(prompt.includes("COLUMBIA_ATTACHED_CONTEXT"));
+  assert.ok(prompt.includes("C:/A/notes.md（第 4 行）"));
+  assert.equal(prompt.split(selected).length - 1, 1);
+  assert.ok(prompt.includes("【用户请求】\n请解释这段"));
+
+  const long = "甲".repeat(13000);
+  const clipped = plugin.buildChatContextAttachment({ ...snapshot, selection: { from: 0, to: 13000, text: long } });
+  assert.equal(clipped.text.length, 12000);
+  assert.equal(clipped.chars, 13000);
+  assert.equal(clipped.truncated, true);
+  assert.equal(plugin.normalizeChatContexts(Array.from({ length: 12 }, () => context)).length, 8);
+});
+
+test("session normalization preserves sent selection contexts", () => {
+  const [session] = plugin.normalizeSessions([{
+    id: "s", messages: [{
+      id: "m", role: "user", content: "解释", contexts: [{
+        id: "ctx1", docId: "d", path: "C:/A/a.md", name: "a.md", from: 2, to: 6,
+        startLine: 3, endLine: 4, text: "选区文字", chars: 4, dirty: true, isVirtual: false,
+      }],
+    }],
+  }]);
+  assert.equal(session.messages[0].contexts.length, 1);
+  assert.equal(session.messages[0].contexts[0].text, "选区文字");
+  assert.equal(session.messages[0].contexts[0].endLine, 4);
+});
+
+test("Columbia registers Add to Chat instead of the removed inline edit command", async () => {
+  const activated = {};
+  new Function("exports", src)(activated);
+  const commands = [];
+  const menuItems = [];
+  const notices = [];
+  const opened = [];
+  let snapshot = {
+    docId: "doc-1", path: "C:/A/notes.md", name: "notes.md",
+    markdown: "第一段\n需要添加到对话的文字\n",
+    selection: { from: 4, to: 15, text: "需要添加到对话的文字" },
+    cursorLine: 2, dirty: false, isVirtual: false,
+  };
+  activated.activate({
+    storage: { get: async () => null, set: async () => {} },
+    notify: (message) => notices.push(message),
+    registerWorkspaceTab: () => {},
+    registerSettingsPage: () => {},
+    registerEditorCommand: (command) => commands.push(command),
+    registerContextMenuItem: (item) => menuItems.push(item),
+    onUnload: () => {},
+    on: () => () => {},
+    getActiveDoc: () => null,
+    getRules: () => ({}),
+    getSettings: () => ({}),
+    editor: { getSnapshot: () => snapshot },
+    workspace: { getFolders: () => ["C:/A"] },
+    ui: { openWorkspaceTab: (id) => opened.push(id) },
+  });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].id, "add-to-chat");
+  assert.equal(commands[0].label, "Ask Columbia");
+  assert.equal(commands[0].shortcut, "Ctrl+L");
+  assert.equal(menuItems.length, 1);
+  assert.equal(menuItems[0].label, "Ask Columbia");
+  assert.equal(menuItems[0].target, "file-tree");
+  await commands[0].run();
+  assert.deepEqual(opened, ["assistant"]);
+  await menuItems[0].onClick({ path: "C:/A/chapters", name: "chapters", isDir: true });
+  assert.deepEqual(opened, ["assistant", "assistant"]);
+  snapshot = { ...snapshot, selection: { from: 2, to: 2, text: "" }, cursorLine: 2 };
+  await commands[0].run();
+  assert.equal(opened.length, 3);
+  const lineCtx = plugin.buildChatContextAttachment(snapshot);
+  assert.equal(lineCtx.startLine, 2);
+  assert.equal(lineCtx.text, "需要添加到对话的文字");
+
+  snapshot = { ...snapshot, markdown: "", path: "", isVirtual: true, selection: { from: 0, to: 0, text: "" }, cursorLine: 1 };
+  await commands[0].run();
+  assert.equal(opened.length, 3);
+  assert.ok(notices.some((message) => message.includes("需要引用的内容行")));
+});
+
+test("file and folder contexts normalize and enter chat prompts without empty-text rejection", () => {
+  const { api } = fixture();
+  const normalized = plugin.normalizeChatContexts([
+    { kind: "file", path: "C:/A/notes.md", name: "notes.md" },
+    { kind: "folder", path: "C:/A/chapters", name: "chapters" },
+  ]);
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].kind, "file");
+  assert.equal(normalized[1].kind, "folder");
+  const prompt = plugin.buildChatPrompt(api, { messages: [] }, "帮我总结", "", normalized);
+  assert.ok(prompt.includes("上下文 1（文件）：C:/A/notes.md"));
+  assert.ok(prompt.includes("上下文 2（文件夹）：C:/A/chapters"));
+});
+
+test("extractColumbiaQuestions parses valid blocks, strips them from prose, and tolerates streaming/invalid JSON", () => {
+  const sample = '先确认一下：\n\n```columbia-question\n{"question":"目标读者？","multi":false,"options":["(推荐) 科研论文","技术博客"]}\n```\n';
+  const parsed = plugin.extractColumbiaQuestions(sample);
+  assert.equal(parsed.content, "先确认一下：");
+  assert.equal(parsed.pending, false);
+  assert.deepEqual(parsed.questions, [{
+    question: "目标读者？",
+    multi: false,
+    options: ["(推荐) 科研论文", "技术博客"],
+  }]);
+
+  const partial = '思考中\n```columbia-question\n{"question":"未完成';
+  const streaming = plugin.extractColumbiaQuestions(partial);
+  assert.equal(streaming.content, "思考中");
+  assert.equal(streaming.pending, true);
+  assert.equal(streaming.questions.length, 0);
+
+  const invalid = '```columbia-question\n{bad json}\n```';
+  const fallback = plugin.extractColumbiaQuestions(invalid);
+  assert.equal(fallback.questions.length, 0);
+  assert.equal(fallback.content, invalid);
+});
+
+test("agy ACP helpers map args, models, thought levels, modes, commands, and native ask_question payloads", () => {
+  assert.deepEqual(plugin.agyAcpArgs({ sandbox: true }), ["acp", "--stdio", "--sandbox"]);
+  assert.deepEqual(plugin.agyAcpArgs({ sandbox: false }), ["acp", "--stdio"]);
+
+  const sessionResult = {
+    configOptions: [
+      { id: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon" }, { value: "gemini-helium" }] },
+      { id: "thought_level", currentValue: "high", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }] },
+      { id: "mode", currentValue: "default", options: [{ value: "default" }, { value: "accept-edits" }, { value: "plan" }] },
+    ],
+  };
+
+  // Combined model slug overrides separate effort and maps auto -> accept-edits.
+  const combined = plugin.resolveAcpModelSelection(
+    { model: "gemini-helium-low", effort: "high", mode: "auto" },
+    sessionResult,
+  );
+  assert.deepEqual(combined.updates, [
+    { configId: "model", value: "gemini-helium" },
+    { configId: "thought_level", value: "low" },
+    { configId: "mode", value: "accept-edits" },
+  ]);
+
+  // Base model + max effort falls back to xhigh when max is unavailable.
+  const fallbackMax = plugin.resolveAcpModelSelection(
+    { model: "gemini-4-neon", effort: "max", mode: "default" },
+    sessionResult,
+  );
+  assert.deepEqual(fallbackMax.updates, [
+    { configId: "thought_level", value: "xhigh" },
+  ]);
+
+  // Live ACP commands classify builtins as command and others as skill with dedup.
+  const cmds = plugin.normalizeAcpCommands([
+    { name: "grill-me", description: "Interview me" },
+    { name: "grill-me", description: "Duplicate" },
+    { name: "cad-mcad", description: "3D CAD" },
+    { name: "usage", description: "Usage" },
+  ]);
+  assert.deepEqual(cmds, [
+    { name: "grill-me", description: "Interview me", source: "Antigravity ACP", kind: "command" },
+    { name: "cad-mcad", description: "3D CAD", source: "Antigravity 技能", kind: "skill" },
+    { name: "usage", description: "Usage", source: "Antigravity ACP", kind: "command" },
+  ]);
+
+  // Native ask_question tool_call rawInput uses is_multi_select.
+  const qs = plugin.extractAcpQuestions({
+    name: "ask_question",
+    rawInput: {
+      questions: [{ is_multi_select: true, options: ["(Recommended) 黑色", "白色"], question: "喜欢哪个颜色？" }],
+    },
+  });
+  assert.deepEqual(qs, [{
+    question: "喜欢哪个颜色？",
+    multi: true,
+    options: ["(Recommended) 黑色", "白色"],
+  }]);
+
+  // Plain-text fallback echoed after ask_question is stripped while preserving real prose.
+  const stripped = plugin.stripAcpQuestionEcho(
+    "先确认一下：\n喜欢哪个颜色？\n- [1] (Recommended) 黑色\n- [2] 白色\n",
+    qs,
+  );
+  assert.equal(stripped, "先确认一下：");
+});
+
+test("createAcpClient correlates JSON-RPC responses, routes server requests/notifications, and rejects on exit", async () => {
+  const sent = [];
+  const notifications = [];
+  const requests = [];
+  let killed = false;
+  const client = plugin.createAcpClient({
+    handle: {
+      writeLine: async (line) => { sent.push(JSON.parse(line)); },
+      kill: async () => { killed = true; },
+    },
+    onNotification: (msg) => notifications.push(msg),
+    onRequest: (msg) => requests.push(msg),
+  });
+
+  const initPromise = client.request("initialize", { protocolVersion: 1 });
+  assert.equal(sent[0].method, "initialize");
+  assert.equal(sent[0].id, 1);
+  client.handleEvent({ type: "stdout", line: JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } }) });
+  assert.deepEqual(await initPromise, { protocolVersion: 1 });
+
+  client.handleEvent({ type: "stdout", line: JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk" } } }) });
+  assert.equal(notifications.length, 1);
+
+  client.handleEvent({ type: "stdout", line: JSON.stringify({ jsonrpc: "2.0", id: 77, method: "session/request_permission", params: { options: [] } }) });
+  assert.equal(requests.length, 1);
+  await client.respond(77, { outcome: { outcome: "cancelled" } });
+  assert.deepEqual(sent.at(-1), { jsonrpc: "2.0", id: 77, result: { outcome: { outcome: "cancelled" } } });
+
+  const pendingPromise = client.request("session/prompt", {});
+  client.handleEvent({ type: "exit", code: 1 });
+  await assert.rejects(pendingPromise, /已退出/);
+  client.dispose();
+  assert.equal(killed, false); // Already closed on exit.
+});
+
+test("trackTool accepts capital-P Path from ACP write_file and buildChatPrompt omits columbia-question for Antigravity", () => {
+  const run = { cwd: "C:/A", edited: new Set() };
+  plugin.trackTool(run, "write_file", { Path: "C:\\A\\draft.md", Content: "hi" });
+  assert.ok(run.edited.has("c:/a/draft.md"));
+
+  const { api } = fixture();
+  const agyPrompt = plugin.buildChatPrompt(api, { provider: "antigravity", messages: [] }, "hi");
+  assert.ok(!agyPrompt.includes("columbia-question"));
+  const codexPrompt = plugin.buildChatPrompt(api, { provider: "codex", messages: [] }, "hi");
+  assert.ok(codexPrompt.includes("columbia-question"));
+
+  const [session] = plugin.normalizeSessions([{
+    id: "s1",
+    provider: "antigravity",
+    messages: [{
+      id: "m1",
+      role: "assistant",
+      content: "done",
+      questions: [{ question: "方向？", is_multi_select: true, options: ["A", "B"] }],
+    }],
+  }]);
+  assert.deepEqual(session.messages[0].questions, [{ question: "方向？", multi: true, options: ["A", "B"] }]);
+});
+
+test("normalizeSessions and buildHistoryReplay preserve inline questionRounds and answers", () => {
+  const [session] = plugin.normalizeSessions([{
+    id: "s2",
+    provider: "antigravity",
+    replayHistory: true,
+    messages: [
+      { id: "u1", role: "user", content: "/grill-me 你好" },
+      {
+        id: "a1",
+        role: "assistant",
+        content: "",
+        questionRounds: [{
+          questions: [{ question: "核心目标？", multi: false, options: ["写新文章", "改稿"] }],
+          answers: [{ selected: [0], other: "聚焦科研写作" }],
+        }],
+      },
+      { id: "u2", role: "user", content: "继续" },
+    ],
+  }]);
+  assert.deepEqual(session.messages[1].questionRounds[0].answers, [{ selected: [0], other: "聚焦科研写作" }]);
+  const replay = plugin.buildHistoryReplay(session);
+  assert.ok(replay.includes("Q: 核心目标？"));
+  assert.ok(replay.includes("A: 写新文章、聚焦科研写作"));
+});
+
+test("normalizeUsage and formatUsage show cached read breakdown", () => {
+  const cached = plugin.normalizeUsage({
+    inputTokens: 2486,
+    outputTokens: 595,
+    cachedReadTokens: 16813,
+    thoughtTokens: 202,
+    totalTokens: 19894,
+  });
+  assert.equal(plugin.formatUsage(cached), "新增 2.5k · 缓存 16.8k · 思考 202 · 输出 595 · 总计 19.9k");
+
+  const uncached = plugin.normalizeUsage({ inputTokens: 19009, outputTokens: 80, totalTokens: 19089 });
+  assert.equal(plugin.formatUsage(uncached), "输入 19k · 输出 80 · 总计 19.1k");
+
+  assert.equal(plugin.formatUsage(plugin.normalizeUsage({ totalTokens: 420 })), "总计 420 tokens");
+});
+
+test("stripAcpQuestionEcho handles multi-select suffix and partial streaming options", () => {
+  const qs = [{
+    question: "是否需要顺便包含以下 Pagella 特色排版元素？",
+    multi: true,
+    options: [
+      "(Recommended) 纯文本 + 多级标题即可",
+      "加入 GFM 三线表与表题引用",
+      "加入块级公式",
+    ],
+  }];
+  const partialEcho = "准备好了：\n是否需要顺便包含以下 Pagella 特色排版元素？（可多选）\n- [1] (Recommended) 纯文本 + 多级标题即可\n- [2] 加入 GFM 三线表与表题引用\n";
+  assert.equal(plugin.stripAcpQuestionEcho(partialEcho, qs), "准备好了：");
+});
+
+test("DSH ACP helpers flatten grouped models and resolve reasoning_effort config option", () => {
+  assert.deepEqual(plugin.dshAcpArgs("C:/patch.yml"), ["--profile", "acp", "--patch", "C:/patch.yml"]);
+  assert.deepEqual(plugin.dshAcpArgs(""), ["--profile", "acp"]);
+
+  const dshSession = {
+    configOptions: [
+      {
+        id: "model",
+        category: "model",
+        currentValue: '["deepseek-official","deepseek-v4-flash"]',
+        options: [
+          {
+            group: "deepseek-official",
+            name: "DeepSeek API",
+            options: [
+              { value: '["deepseek-official","deepseek-v4-flash"]', name: "deepseek-v4-flash" },
+              { value: '["deepseek-official","deepseek-v4-pro"]', name: "DeepSeek-V4-Pro", description: "Stronger reasoning" },
+            ],
+          },
+          {
+            group: "deepseek-account",
+            name: "DeepSeek Account",
+            options: [
+              { value: '["deepseek-account","deepseek-flash"]', name: "DeepSeek-V4.1-Flash" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "reasoning_effort",
+        category: "thought_level",
+        currentValue: "high",
+        options: [
+          { value: "off", name: "Off" },
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+          { value: "max", name: "Max" },
+        ],
+      },
+    ],
+  };
+
+  const flat = plugin.flattenAcpSelectOptions(dshSession.configOptions[0].options);
+  assert.equal(flat.length, 3);
+  assert.equal(flat[1].group, "DeepSeek API");
+  assert.equal(flat[2].group, "DeepSeek Account");
+
+  const resolved = plugin.resolveAcpModelSelection(
+    { model: '["deepseek-official","deepseek-v4-pro"]', effort: "max" },
+    dshSession,
+  );
+  assert.deepEqual(resolved.updates, [
+    { configId: "model", value: '["deepseek-official","deepseek-v4-pro"]' },
+    { configId: "reasoning_effort", value: "max" },
+  ]);
+});
+
+test("buildHistoryReplay enforces budget cap and folds old selection contexts", () => {
+  const messages = [];
+  for (let i = 0; i < 16; i++) {
+    messages.push({
+      role: "user",
+      content: `第${i}轮：` + "文".repeat(5000),
+      contexts: [{
+        kind: "selection",
+        path: `C:/A/ch${i}.md`,
+        name: `ch${i}.md`,
+        startLine: 1,
+        endLine: 10,
+        text: `选区${i}_` + "容".repeat(2000),
+        chars: 2005,
+      }],
+    });
+    messages.push({
+      role: "assistant",
+      content: `回复${i}：` + "答".repeat(4000),
+    });
+  }
+  messages.push({ role: "user", content: "当前请求" });
+
+  const replay = plugin.buildHistoryReplay({ messages });
+  assert.ok(replay.length <= 60500, `expected capped replay, got ${replay.length}`);
+  assert.ok(replay.includes("条历史消息已省略"));
+  assert.ok(replay.includes("第15轮"));
+  assert.ok(replay.includes("回复15"));
+  assert.ok(!replay.includes("第0轮"));
+
+  const folded = plugin.buildHistoryReplay({
+    messages: [
+      {
+        role: "user",
+        content: "早期问题",
+        contexts: [{
+          kind: "selection",
+          path: "C:/A/old.md",
+          name: "old.md",
+          startLine: 1,
+          endLine: 5,
+          text: "OLD_SELECTION_BODY",
+          chars: 18,
+        }],
+      },
+      { role: "assistant", content: "r1" },
+      { role: "user", content: "u2" },
+      { role: "assistant", content: "r2" },
+      { role: "user", content: "u3" },
+      { role: "assistant", content: "r3" },
+      { role: "user", content: "u4" },
+      { role: "assistant", content: "r4" },
+      { role: "user", content: "current" },
+    ],
+  });
+  assert.ok(folded.includes("历史已折叠"));
+  assert.ok(!folded.includes("OLD_SELECTION_BODY"));
+});
+
+test("buildChatPromptWithMeta omits unchanged rules only on matching active thread", () => {
+  const state = { rules: { name: "母版A", page: { size: "A4" } } };
+  const api = {
+    getRules: () => state.rules,
+    getSettings: () => ({}),
+    editor: { getSnapshot: () => null },
+    workspace: { getFolders: () => ["C:/A"], getOpenTabs: () => [] },
+  };
+  const first = plugin.buildChatPromptWithMeta(api, { provider: "antigravity", conversationId: "", messages: [] }, "hi");
+  assert.equal(first.rulesOmitted, false);
+  assert.ok(first.prompt.includes("母版A"));
+
+  const second = plugin.buildChatPromptWithMeta(
+    api,
+    { provider: "antigravity", conversationId: "conv-1", rulesFingerprint: first.rulesFingerprint, replayHistory: false, messages: [] },
+    "follow-up",
+  );
+  assert.equal(second.rulesOmitted, true);
+  assert.ok(second.prompt.includes(plugin.RULES_UNCHANGED_NOTE));
+  assert.ok(!second.prompt.includes("母版A"));
+
+  state.rules = { name: "母版B", page: { size: "A4" } };
+  const changed = plugin.buildChatPromptWithMeta(
+    api,
+    { provider: "antigravity", conversationId: "conv-1", rulesFingerprint: first.rulesFingerprint, replayHistory: false, messages: [] },
+    "after change",
+  );
+  assert.equal(changed.rulesOmitted, false);
+  assert.ok(changed.prompt.includes("母版B"));
+
+  const forced = plugin.buildChatPromptWithMeta(
+    api,
+    { provider: "antigravity", conversationId: "conv-1", rulesFingerprint: changed.rulesFingerprint, replayHistory: false, messages: [] },
+    "forced",
+    "",
+    [],
+    [],
+    [],
+    { forceFullRules: true },
+  );
+  assert.equal(forced.rulesOmitted, false);
+  assert.ok(forced.prompt.includes("母版B"));
+});
+
+test("normalizeContextUsage and deriveContextUsageFromTurn handle exact and estimated usage", () => {
+  const exact = plugin.normalizeContextUsage({ used: 42000, size: 200000, updatedAt: 1234 });
+  assert.deepEqual(exact, { used: 42000, size: 200000, updatedAt: 1234 });
+  assert.equal(plugin.normalizeContextUsage({ used: -1 }), null);
+
+  const estimated = plugin.deriveContextUsageFromTurn({ input: 2400, cachedRead: 16000, output: 500, total: 18900 }, { size: 200000 });
+  assert.equal(estimated.used, 18400);
+  assert.equal(estimated.size, 200000);
+  assert.equal(estimated.estimated, true);
+
+  assert.equal(plugin.formatUsageCount(1048576), "1M");
+  assert.equal(plugin.formatUsageCount(2000000), "2M");
+  assert.equal(plugin.formatUsageCount(18998), "19k");
+  assert.equal(plugin.contextRingColor(0.2), "");
+  assert.equal(plugin.contextRingColor(0.5), "");
+  assert.equal(plugin.contextRingColor(0.8), "rgb(234, 179, 8)");
+  assert.equal(plugin.contextRingColor(1.0), "rgb(239, 68, 68)");
+});
+
+test("buildChatPromptWithMeta survives session roundtrip via normalizeSessions", () => {
+  const api = {
+    getRules: () => ({ name: "默认母版", page: { size: "A4" } }),
+    getSettings: () => ({}),
+    editor: { getSnapshot: () => null },
+    workspace: { getFolders: () => ["C:/A"], getOpenTabs: () => [] },
+  };
+  const first = plugin.buildChatPromptWithMeta(api, { provider: "antigravity", conversationId: "", messages: [] }, "turn 1");
+  const [restored] = plugin.normalizeSessions([{
+    id: "sess-1",
+    provider: "antigravity",
+    conversationId: "conv-abc",
+    replayHistory: false,
+    rulesFingerprint: first.rulesFingerprint,
+    contextUsage: { used: 18998, size: 1048576, updatedAt: 999 },
+    messages: [
+      { id: "u1", role: "user", content: "turn 1" },
+      { id: "a1", role: "assistant", content: "ok" },
+    ],
+  }]);
+  assert.equal(restored.rulesFingerprint, first.rulesFingerprint);
+  assert.deepEqual(restored.contextUsage, { used: 18998, size: 1048576, updatedAt: 999 });
+  const second = plugin.buildChatPromptWithMeta(api, restored, "turn 2");
+  assert.equal(second.rulesOmitted, true);
+  assert.ok(second.prompt.includes(plugin.RULES_UNCHANGED_NOTE));
+});
