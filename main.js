@@ -1819,14 +1819,71 @@ function sameQuestionList(a, b) {
     Object.assign(entry, patch);
   }
 
+  function workflowToolKind(tool) {
+    if (tool.kind === "edit" || tool.kind === "execute") return tool.kind;
+    const name = String(tool.name || "").toLowerCase();
+    if (["执行命令", "shell", "bash", "run_command", "terminal", "execute_command"].includes(name)) return "execute";
+    if (["修改文件", "edit", "write_file", "apply_patch", "replace_file_content", "multi_replace_file_content"].includes(name)) return "edit";
+    return "other";
+  }
+
+  function workflowOpenAttrs(choice, defaultOpen) {
+    if (choice === "open") return ' data-workflow-choice="open" open';
+    if (choice === "closed") return ' data-workflow-choice="closed"';
+    return defaultOpen ? " open" : "";
+  }
+
+  function toolEventsHtml(message, choice) {
+    const events = (Array.isArray(message.toolEvents) ? message.toolEvents : []).filter(Boolean);
+    if (!events.length) return "";
+    const running = message.status === "running";
+    const counts = { files: new Set(), edits: 0, commands: 0, running: 0, errors: 0, other: 0 };
+    const terminal = '<rect x="2.5" y="3" width="15" height="14" rx="3"/><path d="m6 7 3 3-3 3m5 0h3"/>';
+    const file = '<path d="M12 2.8H6a2 2 0 0 0-2 2v10.4a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7zm0 0V7h4M7 11h6m-6 3h4"/>';
+    const activity = '<circle cx="10" cy="10" r="6.5"/><path d="M6.5 10h1.8l1-2 1.5 4 1-2h1.7"/>';
+    const failed = '<circle cx="10" cy="10" r="6.5"/><path d="M10 6.8v3.7m0 2.6h.01"/>';
+    const rows = events.map((tool) => {
+      const kind = workflowToolKind(tool);
+      const status = tool.status === "error" ? "error"
+        : tool.status === "done" ? "done" : running ? "running" : "incomplete";
+      const paths = Array.isArray(tool.paths) ? tool.paths.filter((path) => typeof path === "string" && path) : [];
+      if (status === "error") counts.errors++;
+      else if (status === "running") counts.running++;
+      else if (status === "incomplete") counts.other++;
+      else if (kind === "execute") counts.commands++;
+      else if (kind === "edit" && paths.length) paths.forEach((path) => counts.files.add(path));
+      else if (kind === "edit") counts.edits++;
+      else counts.other++;
+      const label = kind === "execute"
+        ? { running: "正在运行", done: "已运行", error: "运行失败", incomplete: "运行未完成" }[status]
+        : kind === "edit"
+          ? { running: "正在编辑", done: "已编辑", error: "编辑失败", incomplete: "编辑未完成" }[status]
+          : `${{ running: "正在执行", done: "已完成", error: "执行失败", incomplete: "未完成" }[status]} ${tool.name || ""}`.trim();
+      const detail = String(tool.detail || tool.summary || "");
+      const icon = status === "error" ? failed : kind === "execute" ? terminal : kind === "edit" ? file : activity;
+      return `<li class="columbia-tool is-${status}"${detail ? ` title="${escapeHtml(detail)}"` : ""}>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg><span class="columbia-tool-name">${escapeHtml(label)}</span>${detail ? `<span class="columbia-tool-summary${kind === "execute" ? " is-command" : ""}">${escapeHtml(detail)}</span>` : ""}
+      </li>`;
+    }).join("");
+    const parts = [
+      counts.running && `正在执行 ${counts.running} 项`,
+      counts.files.size && `已编辑 ${counts.files.size} 个文件`,
+      counts.edits && `${counts.edits} 次编辑`,
+      counts.commands && `已运行 ${counts.commands} 条命令`,
+      counts.errors && `${counts.errors} 项失败`,
+      counts.other && `${counts.other} 项操作`,
+    ].filter(Boolean);
+    return `<details class="columbia-workflow columbia-tools" data-workflow="tools"${workflowOpenAttrs(choice, running)}><summary>${parts.join(" · ")}</summary><ul class="columbia-tool-list">${rows}</ul></details>`;
+  }
+
   function codexToolInfo(item) {
     const type = item.type;
     if (type === "command_execution") {
-      return { name: "执行命令", summary: summarize(item.command || "", 140) + (item.exit_code != null ? ` · exit ${item.exit_code}` : "") };
+      return { kind: "execute", name: "执行命令", summary: summarize(item.command || "", 140) + (item.exit_code != null ? ` · exit ${item.exit_code}` : "") };
     }
     if (type === "file_change") {
       const changes = Array.isArray(item.changes) ? item.changes : [];
-      return { name: "修改文件", summary: changes.map((c) => `${c.kind || "edit"} ${c.path || ""}`).join(" · ") || summarize(item, 140) };
+      return { kind: "edit", name: "修改文件", paths: changes.flatMap((change) => change.path || []), summary: changes.map((c) => `${c.kind || "edit"} ${c.path || ""}`).join(" · ") || summarize(item, 140) };
     }
     if (type === "mcp_tool_call") return { name: `MCP · ${item.tool || item.name || "tool"}`, summary: summarize(item.arguments || "", 140) };
     if (type === "web_search") return { name: "网络搜索", summary: summarize(item.query || "", 140) };
@@ -3460,7 +3517,7 @@ function sameQuestionList(a, b) {
       { value: "plan", label: "模式 仅规划", hint: "只读分析与规划" },
       { value: "default", label: "模式 默认", hint: "按你的权限设置询问编辑与命令" },
       { value: "accept-edits", label: "模式 接受编辑", hint: "自动批准工作区文件编辑" },
-      { value: "auto", label: "模式 自动执行", hint: "按接受编辑运行并启用终端沙箱" },
+      { value: "auto", label: "模式 自动执行", hint: "接受编辑并启用终端沙箱，后端仍可请求确认" },
     ];
     const PERMISSION_OPTIONS = [
       { value: "read-only", label: "权限 只读", hint: "只读取工作区" },
@@ -4665,15 +4722,6 @@ function sameQuestionList(a, b) {
       contextUsageBtn.setAttribute("aria-label", detail);
     }
 
-    function toolEventsHtml(message) {
-      const events = Array.isArray(message.toolEvents) ? message.toolEvents : [];
-      if (!events.length) return "";
-      const running = message.status === "running";
-      return `<details class="columbia-tools"${running ? " open" : ""}><summary>工作区操作 · ${events.length}</summary><div class="columbia-tool-list">${events.map((tool) =>
-        `<div class="columbia-tool"><span class="columbia-tool-dot ${tool.status === "running" ? "running" : tool.status === "error" ? "error" : ""}"></span><span class="columbia-tool-name">${escapeHtml(tool.name || "tool")}</span><span class="columbia-tool-summary" title="${escapeHtml(tool.summary || "")}">${escapeHtml(tool.summary || "")}</span></div>`
-      ).join("")}</div></details>`;
-    }
-
     function renderMessages() {
       const session = activeSession();
       if (!session) { messagesEl.innerHTML = ""; return; }
@@ -4684,6 +4732,11 @@ function sameQuestionList(a, b) {
         if (!id) continue;
         if (!rawExamplesByMessage.has(id)) rawExamplesByMessage.set(id, new Set());
         rawExamplesByMessage.get(id).add(example.dataset.columbiaExample);
+      }
+      const workflowChoices = new Map();
+      for (const block of messagesEl.querySelectorAll("[data-workflow-choice]")) {
+        const id = block.closest(".columbia-msg-assistant")?.dataset.messageId;
+        if (id) workflowChoices.set(`${id}:${block.dataset.workflow}`, block.dataset.workflowChoice);
       }
       const provider = providerLabel(session.provider);
       if (!session.messages.length) {
@@ -4769,11 +4822,11 @@ function sameQuestionList(a, b) {
         const thoughtDisplay = thoughtTw && !thoughtTw.done ? thoughtTw.displayed : (message.thought || "");
         const thoughtLabel = formatThoughtLabel(message, thoughtStreaming);
         const thoughtHtml = message.thought
-          ? `<details class="columbia-thought${thoughtStreaming ? " is-streaming" : ""}"${thoughtStreaming ? " open" : ""}><summary><span class="columbia-thought-label">${escapeHtml(thoughtLabel)}</span></summary><div class="columbia-thought-body${thoughtStreaming ? " is-streaming" : ""}">${escapeHtml(thoughtDisplay).replace(/\n/g, "<br>")}${thoughtStreaming ? `<span class="columbia-stream-caret" aria-hidden="true"></span>` : ""}</div></details>`
+          ? `<details class="columbia-workflow columbia-thought${thoughtStreaming ? " is-streaming" : ""}" data-workflow="thought"${workflowOpenAttrs(workflowChoices.get(`${message.id}:thought`), thoughtStreaming)}><summary><span class="columbia-thought-label">${escapeHtml(thoughtLabel)}</span></summary><div class="columbia-thought-body${thoughtStreaming ? " is-streaming" : ""}">${escapeHtml(thoughtDisplay).replace(/\n/g, "<br>")}${thoughtStreaming ? `<span class="columbia-stream-caret" aria-hidden="true"></span>` : ""}</div></details>`
           : "";
         return `<div class="columbia-msg columbia-msg-assistant" data-message-id="${escapeHtml(message.id)}">
           <div class="columbia-msg-head"><span>Columbia</span>${statusLabel ? `<span class="columbia-msg-status ${escapeHtml(message.status || "done")}">${statusLabel}</span>` : ""}</div>
-          ${toolEventsHtml(message)}
+          ${toolEventsHtml(message, workflowChoices.get(`${message.id}:tools`))}
           ${thoughtHtml}
           ${roundCardsHtml}
           <div class="columbia-msg-content${streaming && parsedQuestions.content ? " is-streaming" : ""}">${contentHtml}</div>
@@ -4969,8 +5022,13 @@ function sameQuestionList(a, b) {
       }
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
         const key = String(update.toolCallId || update.name || "tool");
-        const name = String(update.name || "tool");
+        const previous = turn.run.tools.get(key);
+        const name = String(update.name || previous?.name || "tool");
         const params = update.rawInput ?? update.args;
+        const kind = update.kind || previous?.kind;
+        const locations = update.locations ?? previous?.locations;
+        const input = params ?? previous?.params;
+        const title = update.title || previous?.title;
         const statusRaw = String(update.status || "in_progress");
         const done = statusRaw === "completed" || statusRaw === "done";
         const failed = statusRaw === "failed" || statusRaw === "error";
@@ -4996,7 +5054,7 @@ function sameQuestionList(a, b) {
           queueRender();
           return;
         }
-        if (params) turn.run.tools.set(key, { name, params, locations: update.locations, kind: update.kind });
+        turn.run.tools.set(key, { name, params: input, locations, kind, title });
         const tracked = turn.run.tools.get(key);
         if (done && !failed && tracked) {
           trackTool(turn.run, tracked.name, tracked.params);
@@ -5005,10 +5063,17 @@ function sameQuestionList(a, b) {
           }
         }
         const summaryTarget = done
-          ? (update.rawOutput && Object.keys(update.rawOutput).length ? update.rawOutput : (update.title || params || ""))
-          : (update.title || params || "");
+          ? (update.rawOutput && Object.keys(update.rawOutput).length ? update.rawOutput : (title || input || ""))
+          : (title || input || "");
+        const toolKind = workflowToolKind({ kind, name });
+        const paths = toolKind === "edit" && Array.isArray(locations)
+          ? locations.flatMap((loc) => typeof loc?.path === "string" ? [loc.path] : [])
+          : [];
+        const detail = toolKind === "execute" && typeof input?.command === "string"
+          ? summarize(input.command, 280)
+          : paths.length ? paths.join(" · ") : summarize(title || "", 160);
         addOrUpdateTool(turn.run.assistant, key, {
-          name,
+          name, kind: toolKind, paths, detail,
           status: failed ? "error" : (done ? "done" : "running"),
           summary: summarize(summaryTarget, 160),
         });
@@ -5301,7 +5366,7 @@ function sameQuestionList(a, b) {
                   }
                   const info = codexToolInfo(item);
                   addOrUpdateTool(run.assistant, item.id || info.name, {
-                    name: info.name, summary: info.summary,
+                    ...info,
                     status: data.type === "item.completed" ? ((item.status === "failed" || (item.exit_code != null && item.exit_code !== 0)) ? "error" : "done") : "running",
                   });
                   queueRender();
@@ -6617,6 +6682,8 @@ function sameQuestionList(a, b) {
     }
 
     messagesEl.addEventListener("click", (event) => {
+      const workflow = event.target.closest("[data-workflow] > summary")?.parentElement;
+      if (workflow) workflow.dataset.workflowChoice = workflow.open ? "closed" : "open";
       const viewBtn = event.target.closest("[data-example-view]");
       if (viewBtn) {
         const example = viewBtn.closest("[data-columbia-example]");

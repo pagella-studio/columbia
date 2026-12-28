@@ -10,11 +10,31 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
 const defaults = plugin.normalizeSettings(null).providers;
+
+test("workflow summary counts distinct edited files and preserves tool states and order", () => {
+  const toolEvents = [
+    { kind: "edit", status: "done", paths: ["notes.md"], detail: "notes.md" },
+    { kind: "edit", status: "done", paths: ["notes.md", "draft.md"] },
+    { name: "执行命令", status: "done", summary: "git status <example>" },
+    { kind: "execute", status: "error", detail: "failed sample" },
+    { kind: "execute", status: "running", detail: "current sample" },
+  ];
+  const running = plugin.toolEventsHtml({ status: "running", toolEvents });
+  assert.match(running, /data-workflow="tools" open/);
+  assert.match(running, /正在执行 1 项 · 已编辑 2 个文件 · 已运行 1 条命令 · 1 项失败/);
+  assert.match(running, /已编辑[\s\S]*已运行[\s\S]*运行失败[\s\S]*正在运行/);
+  assert.ok(running.includes("git status &lt;example&gt;"));
+  const closed = plugin.toolEventsHtml({ status: "running", toolEvents }, "closed");
+  assert.ok(closed.includes('data-workflow-choice="closed"><summary>'));
+  const done = plugin.toolEventsHtml({ status: "canceled", toolEvents });
+  assert.match(done, /data-workflow="tools"><summary>/);
+  assert.match(done, /运行未完成/);
+});
 
 function fixture() {
   const state = { root: "C:/A", files: { "C:/A/sample.md": "before" }, tabs: [], db: new Map(), skippedCount: 0 };
