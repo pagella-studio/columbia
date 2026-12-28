@@ -587,7 +587,8 @@
   background: var(--col-inverse-bg); color: var(--col-inverse-fg); transition: opacity 120ms;
 }
 .columbia-send-btn[data-action="stop"] { background: var(--col-panel); color: var(--col-text); border: 1px solid var(--col-border); }
-.columbia-send-btn[hidden] { display: none; }
+.columbia-send-btn[data-action="send"] rect,
+.columbia-send-btn[data-action="stop"] path { display: none; }
 
 /* Shared neutral buttons */
 .columbia-btn {

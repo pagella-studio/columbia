@@ -3839,11 +3839,11 @@ function sameQuestionList(a, b) {
               </div>
               <div class="columbia-input-actions">
                 <span class="columbia-ctx-gauge" data-role="context-usage" role="status" hidden aria-label="上下文用量"></span>
-                <button type="button" class="columbia-send-btn" data-action="stop" title="停止" aria-label="停止" hidden>
-                  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.2"/></svg>
-                </button>
                 <button type="button" class="columbia-send-btn columbia-send-main" data-action="send" title="发送" aria-label="发送">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5M4.2 7.2 8 3.5l3.8 3.7"/></svg>
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path d="M8 12.5V3.5M4.2 7.2 8 3.5l3.8 3.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                    <rect x="4.5" y="4.5" width="7" height="7" rx="1.1" fill="currentColor"/>
+                  </svg>
                 </button>
               </div>
             </div>
@@ -3883,7 +3883,6 @@ function sameQuestionList(a, b) {
     const inputEl = $(".columbia-input");
     const contextUsageBtn = $('[data-role="context-usage"]');
     const sendBtn = $(".columbia-send-main");
-    const stopBtn = $('[data-action="stop"]');
 
   let settings = cloneDefaults();
   let sessions = [];
@@ -5097,8 +5096,10 @@ function sameQuestionList(a, b) {
       const running = session ? activeRuns.has(session.id) : false;
       const text = getComposerText().trim();
       const hasAttachments = currentComposerImages(session).length > 0 || currentComposerFiles(session).length > 0;
-      sendBtn.disabled = !ready || rewindInFlight || (running && text !== "/stop") || checkpointBusy || (!text && !hasAttachments);
-      stopBtn.hidden = !running;
+      sendBtn.dataset.action = running ? "stop" : "send";
+      sendBtn.title = running ? "停止" : "发送";
+      sendBtn.setAttribute("aria-label", sendBtn.title);
+      sendBtn.disabled = !ready || rewindInFlight || checkpointBusy || (!running && !text && !hasAttachments);
       syncComposerEmpty();
     }
 
@@ -7621,15 +7622,15 @@ function sameQuestionList(a, b) {
         return renderColumbiaSettingsPage(api, container);
       },
     });
-    function addSelectionToChat() {
-      const snapshot = api.editor.getSnapshot();
+    function addSelectionToChat(snapshot = api.editor.getSnapshot()) {
       const attachment = buildChatContextAttachment(snapshot);
       if (!attachment) {
         api.notify("请先打开文档或将光标放在需要引用的内容行上");
         return;
       }
       const context = resolveWorkspaceContext(api);
-      if (!context.cwd || (context.docPath && !isPathInside(context.docPath, context.cwd))) {
+      const path = attachment.isVirtual ? "" : (attachment.path || context.docPath);
+      if (!context.cwd || (path && !isPathInside(path, context.cwd))) {
         api.notify("请先打开文稿所在的工作区");
         return;
       }
@@ -7676,6 +7677,12 @@ function sameQuestionList(a, b) {
         if (!await loadedSettings || unloaded) return;
         await settingsWrites;
         if (!unloaded) addSelectionToChat();
+      },
+      runOnPreviewSelection: async (snapshot) => {
+        const scope = scopeOf(resolveWorkspaceContext(api));
+        if (!await loadedSettings || unloaded) return;
+        await settingsWrites;
+        if (!unloaded && scope === scopeOf(resolveWorkspaceContext(api))) addSelectionToChat(snapshot);
       },
     });
     api.registerContextMenuItem?.({
