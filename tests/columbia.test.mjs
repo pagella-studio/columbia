@@ -9,7 +9,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "exports.test = { normalizeSettings, scopeOf, readSnapshot, sealCheckpoint, planRewind,",
   "trackFile, trackTool, codexArgs, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
-  "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE,",
+  "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
   "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions };",
   "exports.activate = ",
 ].join("\n")))(target);
@@ -720,4 +720,82 @@ test("buildChatPromptWithMeta survives session roundtrip via normalizeSessions",
   const second = plugin.buildChatPromptWithMeta(api, restored, "turn 2");
   assert.equal(second.rulesOmitted, true);
   assert.ok(second.prompt.includes(plugin.RULES_UNCHANGED_NOTE));
+});
+
+test("renderMarkdown renders GFM tables, blockquotes, hr, links, inline/block math, and protects code/XSS", () => {
+  const sample = [
+    "**“卸载膨胀”是什么意思？**",
+    "",
+    "在力学语境里，下降了 $\\Delta p_b$，对应公式中的 $V_m^{(1)} C_l \\Delta p_b$ 项，价格 \\$100。",
+    "",
+    "---",
+    "",
+    "原句（[4.1_泄漏参数分步计算模型.md](file:///E:/文件/大论文/4.1_泄漏参数分步计算模型.md#L21)）：",
+    "> 保护液**卸载膨胀**、温变热膨胀及管柱回缩",
+    "",
+    "| 替代词 | 替换后效果 | 评价 |",
+    "| :--- | :---: | ---: |",
+    "| **降压弹性膨胀**（最推荐） | 保护液**降压弹性膨胀**…… | 紧扣“压降 $\\Delta p_b$” |",
+    "| `a\\|b` | ~~旧词~~ | [文档](https://example.com/a_(b)) |",
+    "",
+    "$$",
+    "H_l = H_p - H_g",
+    "$$",
+    "",
+    "1. 第一项",
+    "  - [x] 已完成任务",
+    "  - [ ] 待办任务",
+    "",
+    "```python",
+    "x = 1 < 2 and $HOME",
+    "```",
+  ].join("\n");
+
+  const mathCalls = [];
+  const html = plugin.renderMarkdown(sample, {
+    renderMath(expr, display) {
+      mathCalls.push({ expr, display });
+      return `<katex data-display="${display ? "1" : "0"}">${expr}</katex>`;
+    },
+  });
+
+  // Headings/bold/hr/blockquote/table/code/lists
+  assert.ok(html.includes("<strong>“卸载膨胀”是什么意思？</strong>"));
+  assert.ok(html.includes('<hr class="columbia-hr">'));
+  assert.ok(html.includes("<blockquote><p>保护液<strong>卸载膨胀</strong>、温变热膨胀及管柱回缩</p></blockquote>"));
+  assert.ok(html.includes('<table class="columbia-table">'));
+  assert.ok(html.includes('<th style="text-align:center">替换后效果</th>'));
+  assert.ok(html.includes('<th style="text-align:right">评价</th>'));
+  assert.ok(html.includes('<del>旧词</del>'));
+  assert.ok(html.includes('<code class="columbia-inline-code">a|b</code>'));
+  assert.ok(html.includes("<ol><li>第一项<ul>"));
+  assert.ok(html.includes('columbia-task-box is-checked'));
+  assert.ok(html.includes('columbia-code-copy'));
+  assert.ok(html.includes("x = 1 &lt; 2 and $HOME"));
+
+  // Math rendered via host callback (both inline, inside table, and block)
+  assert.equal(mathCalls.length, 4);
+  assert.deepEqual(mathCalls[0], { expr: "\\Delta p_b", display: false });
+  assert.deepEqual(mathCalls[1], { expr: "V_m^{(1)} C_l \\Delta p_b", display: false });
+  assert.deepEqual(mathCalls[2], { expr: "\\Delta p_b", display: false });
+  assert.deepEqual(mathCalls[3], { expr: "H_l = H_p - H_g", display: true });
+  assert.ok(html.includes("价格 $100"));
+
+  // File link preserves snake_case label without italicizing underscores, and parses path + line
+  assert.ok(html.includes('class="columbia-link is-file"'));
+  assert.ok(html.includes(">4.1_泄漏参数分步计算模型.md</a>"));
+  assert.ok(!html.includes("<em>泄漏参数分步计算模型</em>"));
+  assert.ok(html.includes('href="https://example.com/a_(b)"'));
+
+  const parsedFile = plugin.parseMarkdownLinkTarget("file:///E:/文件/4.1_泄漏参数.md#L21");
+  assert.equal(parsedFile.kind, "file");
+  assert.equal(parsedFile.filePath, "E:/文件/4.1_泄漏参数.md");
+  assert.equal(parsedFile.line, 21);
+
+  // Fallback Unicode math & XSS protection
+  const fallbackHtml = plugin.renderMarkdown("式 $\\Delta p_b$ 与 [bad](javascript:alert(1)) <script>x</script>");
+  assert.ok(fallbackHtml.includes("columbia-math-fallback"));
+  assert.ok(fallbackHtml.includes("Δ p<sub>b</sub>"));
+  assert.ok(!fallbackHtml.includes("<a "));
+  assert.ok(fallbackHtml.includes("&lt;script&gt;x&lt;/script&gt;"));
 });
