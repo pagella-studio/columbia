@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -34,6 +34,95 @@ test("workflow summary counts distinct edited files and preserves tool states an
   const done = plugin.toolEventsHtml({ status: "canceled", toolEvents });
   assert.match(done, /data-workflow="tools"><summary>/);
   assert.match(done, /运行未完成/);
+});
+
+test("unified workflow timeline preserves interleaved thought and tool order", () => {
+  const assistant = { id: "a1", status: "running", toolEvents: [], workflowSteps: [] };
+  plugin.appendWorkflowThought(assistant, "先检查配置。", "g1");
+  plugin.addOrUpdateTool(assistant, "t1", {
+    kind: "read", name: "read_file", status: "done", paths: ["C:/repo/a.md"], detail: "C:/repo/a.md",
+  });
+  plugin.appendWorkflowThought(assistant, "再修改目标段落。", "g2");
+  plugin.addOrUpdateTool(assistant, "t2", {
+    kind: "edit", name: "edit_file", status: "done", paths: ["C:/repo/a.md"], detail: "C:/repo/a.md",
+    inputSummary: "old -> new", outputSummary: "ok",
+  });
+  const html = plugin.renderWorkflowHtml(assistant, {
+    hasAnswer: false,
+    renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
+  });
+  assert.match(html, /data-workflow="timeline" open/);
+  const idxT1 = html.indexOf("先检查配置。");
+  const idxRead = html.indexOf("已读取");
+  const idxT2 = html.indexOf("再修改目标段落。");
+  const idxEdit = html.indexOf("已编辑");
+  assert.ok(idxT1 > 0 && idxT1 < idxRead && idxRead < idxT2 && idxT2 < idxEdit, "expected chronological order");
+  assert.match(html, /data-open-path="C:\/repo\/a\.md"/);
+  assert.match(html, /old -&gt; new/);
+});
+
+test("adjacent read and search tools auto-group and break on edit or error", () => {
+  const steps = [
+    { id: "1", type: "tool", kind: "read", status: "done", paths: ["a.md"], durationMs: 120 },
+    { id: "2", type: "tool", kind: "read", status: "done", paths: ["b.md"], durationMs: 180 },
+    { id: "3", type: "tool", kind: "read", status: "error", paths: ["c.md"] },
+    { id: "4", type: "tool", kind: "search", status: "done", detail: "q1" },
+    { id: "5", type: "tool", kind: "search", status: "done", detail: "q2" },
+    { id: "6", type: "tool", kind: "edit", status: "done", paths: ["a.md"] },
+    { id: "7", type: "tool", kind: "read", status: "done", paths: ["d.md"] },
+  ];
+  const grouped = plugin.groupWorkflowSteps(steps);
+  assert.equal(grouped.length, 5);
+  assert.equal(grouped[0].type, "tool_group");
+  assert.equal(grouped[0].items.length, 2);
+  assert.equal(grouped[0].durationMs, 300);
+  assert.equal(grouped[1].status, "error");
+  assert.equal(grouped[2].type, "tool_group");
+  assert.equal(grouped[2].kind, "search");
+  assert.equal(grouped[3].kind, "edit");
+  assert.equal(grouped[4].type, "tool");
+});
+
+test("unified workflow renders ACP plan, error badge, legacy fallback, and caps tool events at 120", () => {
+  const plan = plugin.normalizeWorkflowPlan({
+    entries: [
+      { content: "读取上下文", status: "completed" },
+      { content: "修改文稿", status: "in_progress" },
+      { content: "运行检查", status: "pending" },
+    ],
+  });
+  const legacy = {
+    id: "legacy1",
+    status: "done",
+    thought: "旧会话思考",
+    thoughtDurationMs: 1500,
+    workflowPlan: plan,
+    toolEvents: [{ kind: "execute", status: "error", detail: "boom", error: "exit 1" }],
+  };
+  const html = plugin.renderWorkflowHtml(legacy, { hasAnswer: true });
+  assert.match(html, /data-workflow="timeline" open/); // auto-open when error exists
+  assert.match(html, /columbia-wf-plan-count">1\/3/);
+  assert.match(html, /columbia-wf-badge is-error">1 项失败/);
+  assert.match(html, /旧会话思考/);
+  assert.match(html, /exit 1/);
+
+  const quietDone = plugin.renderWorkflowHtml({
+    id: "ok1",
+    status: "done",
+    workflowDurationMs: 4200,
+    workflowSteps: [{ id: "s1", type: "tool", kind: "read", status: "done", paths: ["x.md"] }],
+  }, { hasAnswer: true });
+  assert.match(quietDone, /data-workflow="timeline">/);
+  assert.match(quietDone, /已处理 4\.2 秒/);
+
+  const capMsg = { id: "cap", status: "running", toolEvents: [], workflowSteps: [] };
+  const longText = "x".repeat(1200);
+  for (let i = 0; i < 130; i++) {
+    plugin.addOrUpdateTool(capMsg, `k-${i}`, { kind: "read", status: "done", inputSummary: longText });
+  }
+  assert.equal(capMsg.toolEvents.length, 120);
+  assert.equal(capMsg.workflowSteps.at(-1).inputSummary.length, 800);
+  assert.ok(capMsg.workflowSteps.at(-1).inputSummary.endsWith("…"));
 });
 
 function fixture() {
