@@ -722,6 +722,38 @@ test("buildChatPromptWithMeta survives session roundtrip via normalizeSessions",
   assert.ok(second.prompt.includes(plugin.RULES_UNCHANGED_NOTE));
 });
 
+test("only reply examples expose copyable Markdown without the outer quote markers", () => {
+  const source = [
+    "一般引用：",
+    "> 普通引用。",
+    "",
+    "下面是改写示例（保留公式和引用）：",
+    "> ## 方法  ",
+    ">",
+    "> 参数 $\\Delta p$，见 [@ 图 4-3]。",
+    ">   - 缩进",
+    "> > 嵌套引用",
+    "> </textarea><script>x</script>",
+    "",
+    "另一个片段：",
+    "> [!EXAMPLE]",
+    "> # 结果",
+    "",
+    "```md",
+    "> [!EXAMPLE]",
+    "```",
+  ].join("\n");
+  const html = plugin.renderMarkdown(source, { exampleViews: true, rawExamples: new Set(["1"]) });
+  assert.equal((html.match(/data-columbia-example=/g) || []).length, 2);
+  assert.match(html, /<blockquote><p>普通引用。<\/p><\/blockquote>/);
+  assert.match(html, /data-columbia-example="0" data-mode="preview"/);
+  assert.match(html, /data-columbia-example="1" data-mode="raw"/);
+  assert.match(html, /data-example-preview hidden><h2>结果<\/h2>/);
+  assert.match(html, /data-example-raw readonly spellcheck="false" aria-label="Raw Markdown" hidden>\n## 方法  \n\n参数 \$\\Delta p\$，见 \[@ 图 4-3\]。\n  - 缩进\n&gt; 嵌套引用\n&lt;\/textarea&gt;&lt;script&gt;x&lt;\/script&gt;<\/textarea>/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(plugin.renderMarkdown(source), /data-example-view=/);
+});
+
 test("renderMarkdown renders GFM tables, blockquotes, hr, links, inline/block math, and protects code/XSS", () => {
   const sample = [
     "**“卸载膨胀”是什么意思？**",

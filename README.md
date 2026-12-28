@@ -18,6 +18,7 @@ Workspace writing assistant extension for Pagella.
 - **Rule synchronization** — Passes active Pagella master parameters and cross-reference rules to the model, skipping duplicate injection when unchanged.
 - **Inline diff and rewind** — Reviews proposed edits word-by-word inside the editor; supports conversation-only rewind or file restoration with backups.
 - **Context and commands** — Supports editor selections (`Ctrl+L` / `Ask Columbia`), image and file attachments, multiple slash commands (`/`), skills (`$`), and custom `agent.md` profiles.
+- **Writing examples** — Switch between Preview and Raw Markdown to copy examples into the editor.
 - **Usage display** — Collapsible streaming reasoning block, token breakdown (input, cache, reasoning, output), and read-only context indicator.
 
 ## Installation

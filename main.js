@@ -869,6 +869,7 @@
   function renderMarkdown(source, options) {
     const text = String(source || "").replace(/\r\n?/g, "\n");
     const mathFn = options && typeof options.renderMath === "function" ? options.renderMath : null;
+    let exampleIndex = 0;
 
     function splitTableCells(line) {
       let s = String(line || "").trim();
@@ -1105,7 +1106,19 @@
       return `<div class="columbia-code-block">${headHtml}<pre class="columbia-code"><code>${escapeHtml(cleanCode)}</code></pre></div>`;
     }
 
-    function renderBlocks(lines) {
+    function renderExample(lines, index) {
+      const raw = options.rawExamples?.has(String(index));
+      return `<blockquote class="columbia-example" data-columbia-example="${index}" data-mode="${raw ? "raw" : "preview"}">
+        <div class="columbia-example-switch" role="group" aria-label="Example view">
+          <button type="button" data-example-view="preview" aria-pressed="${!raw}">Preview</button>
+          <button type="button" data-example-view="raw" aria-pressed="${Boolean(raw)}">Raw</button>
+        </div>
+        <div data-example-preview${raw ? " hidden" : ""}>${renderBlocks(lines, false)}</div>
+        <textarea class="columbia-example-raw" data-example-raw readonly spellcheck="false" aria-label="Raw Markdown"${raw ? "" : " hidden"}>\n${escapeHtml(lines.join("\n"))}</textarea>
+      </blockquote>`;
+    }
+
+    function renderBlocks(lines, topLevel = true) {
       let html = "";
       let paragraph = [];
       const listStack = []; // { tag: "ul" | "ol", indent: number, liOpen: boolean }
@@ -1229,10 +1242,19 @@
           const quoteLines = [];
           let j = i;
           while (j < lines.length && /^\s{0,3}>/.test(lines[j])) {
-            quoteLines.push(lines[j].replace(/^\s{0,3}>\s?/, ""));
+            quoteLines.push(lines[j].replace(/^[ \t]{0,3}>[ \t]?/, ""));
             j += 1;
           }
-          html += `<blockquote>${renderBlocks(quoteLines)}</blockquote>`;
+          const markedExample = topLevel && /^\[!EXAMPLE\]\s*$/i.test(quoteLines[0]);
+          let preceding = i - 1;
+          while (preceding >= 0 && !lines[preceding].trim()) preceding -= 1;
+          const intro = lines[preceding] || "";
+          const introducedExample = topLevel && !/^\s{0,3}>/.test(intro) &&
+            /(?:示例|示范|参考写法|改写如下|\bexample\b|\bsample\b).*[:：]\s*$/i.test(intro);
+          const body = markedExample ? quoteLines.slice(1) : quoteLines;
+          html += options?.exampleViews && (markedExample || introducedExample) && body.some((line) => line.trim())
+            ? renderExample(body, exampleIndex++)
+            : `<blockquote>${renderBlocks(body, false)}</blockquote>`;
           i = j - 1;
           continue;
         }
@@ -2429,6 +2451,7 @@ function sameQuestionList(a, b) {
     lines.push("你位于 Pagella 中：一个 Windows 桌面 Markdown 写作、实时分页预览与 Word（.docx）导出程序。用户通常用它写论文、研究报告和知识库笔记。Markdown 源文件是唯一事实来源，Word 版式由当前母版（预设）按参数生成，而不是靠正文中的手工排版标记。");
     lines.push("通用写作约定：");
     lines.push("- 只维护标准 Markdown：标题用 #，公式用 $...$ / $$...$$，表格用 GFM 管道表格，图片用 ![说明](路径)，交叉引用严格使用下文配置的语法。");
+    lines.push("- 回复中可直接粘贴进文稿的 Markdown 示例，用顶层引用块呈现，首行写 `> [!EXAMPLE]`，其余引用行放原始正文。普通引用、代码示例和分析请沿用常规 Markdown。");
     lines.push("- 不要在正文里手写字体、字号、颜色、页边距或缩进空格来模拟 Word 排版；不要把整篇文档包进代码围栏，也不要自行生成 .docx 替代 Markdown。");
     lines.push("- 在 Word 预览与导出中，正文 Markdown 加粗 **...** 会被去除，只有标题和题注使用母版定义的强调样式；不要依赖正文加粗表达重点。");
     lines.push("- 修改已有文件时保留 YAML Frontmatter、原有标题结构和引用标记，只改与用户任务相关的内容。");
@@ -4655,6 +4678,13 @@ function sameQuestionList(a, b) {
       const session = activeSession();
       if (!session) { messagesEl.innerHTML = ""; return; }
       const wasNearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 100;
+      const rawExamplesByMessage = new Map();
+      for (const example of messagesEl.querySelectorAll('[data-columbia-example][data-mode="raw"]')) {
+        const id = example.closest(".columbia-msg-assistant")?.dataset.messageId;
+        if (!id) continue;
+        if (!rawExamplesByMessage.has(id)) rawExamplesByMessage.set(id, new Set());
+        rawExamplesByMessage.get(id).add(example.dataset.columbiaExample);
+      }
       const provider = providerLabel(session.provider);
       if (!session.messages.length) {
         const workspaceLabel = resolveWorkspaceContext(api).label || "未绑定工作区";
@@ -4711,7 +4741,10 @@ function sameQuestionList(a, b) {
           ? { content: stripAcpQuestionEcho(displayContent, allKnownQuestions), questions: hasNativeQuestions ? message.questions : [], pending: false }
           : extractColumbiaQuestions(displayContent);
         const contentHtml = parsedQuestions.content
-          ? renderMarkdown(parsedQuestions.content)
+          ? renderMarkdown(parsedQuestions.content, {
+            exampleViews: !streaming && message.status !== "running",
+            rawExamples: rawExamplesByMessage.get(message.id),
+          })
           : (message.status === "running" || parsedQuestions.pending ? thinkingMarkup() : "");
         const roundCardsHtml = rounds.map((round, rIdx) =>
           renderQuestionCardsHtml(`${message.id}-r${rIdx}`, round.questions || [], false, null, round.answers || [])
@@ -6584,6 +6617,19 @@ function sameQuestionList(a, b) {
     }
 
     messagesEl.addEventListener("click", (event) => {
+      const viewBtn = event.target.closest("[data-example-view]");
+      if (viewBtn) {
+        const example = viewBtn.closest("[data-columbia-example]");
+        const raw = viewBtn.dataset.exampleView === "raw";
+        if (example) {
+          example.dataset.mode = raw ? "raw" : "preview";
+          example.querySelector("[data-example-preview]").hidden = raw;
+          example.querySelector("[data-example-raw]").hidden = !raw;
+          example.querySelectorAll("[data-example-view]").forEach((button) =>
+            button.setAttribute("aria-pressed", String(button === viewBtn)));
+        }
+        return;
+      }
       const previewBtn = event.target.closest("[data-msg-image-preview]");
       if (previewBtn) {
         openImageLightbox(previewBtn.dataset.msgImagePreview, previewBtn.dataset.msgImageAlt || "图片预览");

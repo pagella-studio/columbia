@@ -207,6 +207,40 @@
 }
 .columbia-msg-content blockquote p:last-child { margin-bottom: 0; }
 .columbia-msg-content blockquote blockquote { margin: 6px 0 2px; }
+.columbia-example-switch {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+.columbia-example-switch button {
+  padding: 2px 7px;
+  border-radius: 4px;
+  color: var(--col-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.columbia-example-switch button:hover,
+.columbia-example-switch button[aria-pressed="true"] {
+  background: var(--col-panel);
+  color: var(--col-text);
+}
+.columbia-example [hidden] { display: none; }
+.columbia-example-raw {
+  display: block;
+  width: 100%;
+  min-height: 3em;
+  field-sizing: content;
+  resize: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--col-text);
+  font: 12px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .columbia-hr { border: 0; border-top: 1px solid var(--col-border); margin: 12px 0; }
 .columbia-msg-content del { opacity: 0.65; }
 .columbia-link {
