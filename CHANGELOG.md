@@ -1,8 +1,10 @@
-# Changelog
+# 更新日志
 
-All notable changes to Columbia are documented in this file.
+本文件记录 Columbia 的所有重要变更。
 
-## [Unreleased]
+## [未发布]
+
+## [1.1.0] - 2026-12-28
 
 ### 新增
 - 支持渲染 GFM 管道表格（含列对齐、横向滚动与单元格内公式/格式）、分隔线、有序列表、嵌套列表与任务清单。

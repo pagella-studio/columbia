@@ -1,12 +1,22 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "首个开源版本。",
+  "releaseNotes": "全面增强 Markdown 渲染：支持 GFM 表格、KaTeX 公式、链接跳转、引用块与代码块复制。",
   "changelog": [
+    {
+      "version": "1.1.0",
+      "date": "2026-12-28",
+      "summary": "增强 Markdown 与公式渲染",
+      "items": [
+        { "tag": "feat", "text": "支持 GFM 管道表格、分隔线、有序/嵌套列表、任务清单与代码块语言栏及一键复制" },
+        { "tag": "feat", "text": "支持行内与块级数学公式渲染（优先复用宿主 KaTeX），并支持文稿路径跳转与外部链接打开" },
+        { "tag": "fix", "text": "修复引用块渲染失效、下划线文件名误判斜体及流式光标挂载位置问题" }
+      ]
+    },
     {
       "version": "1.0.0",
       "date": "2026-12-27",
