@@ -209,22 +209,41 @@
 .columbia-msg-content blockquote blockquote { margin: 6px 0 2px; }
 .columbia-example-switch {
   display: flex;
-  justify-content: flex-end;
+  width: max-content;
   gap: 2px;
-  margin-bottom: 4px;
+  margin: 0 0 5px auto;
+  padding: 2px;
+  border: 1px solid var(--col-border);
+  border-radius: 6px;
+  background: var(--col-panel);
 }
 .columbia-example-switch button {
-  padding: 2px 7px;
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
   border-radius: 4px;
+  background: transparent;
   color: var(--col-muted);
   font: inherit;
   font-size: 11px;
+  line-height: 1;
   cursor: pointer;
 }
-.columbia-example-switch button:hover,
+.columbia-example-switch button:hover { color: var(--col-text); }
 .columbia-example-switch button[aria-pressed="true"] {
-  background: var(--col-panel);
+  background: var(--col-raised);
   color: var(--col-text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+.dark .columbia-example-switch button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--col-text) 8%, var(--col-panel));
+}
+.columbia-example-switch button:focus-visible {
+  outline: 1px solid var(--col-muted);
+  outline-offset: -1px;
 }
 .columbia-example [hidden] { display: none; }
 .columbia-example-raw {
