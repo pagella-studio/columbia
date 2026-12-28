@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 const src = readFileSync(new URL("../main.js", import.meta.url), "utf8");
 const target = {};
 new Function("exports", src.replace("exports.activate = ", [
-  "exports.test = { normalizeSettings, scopeOf, readSnapshot, sealCheckpoint, planRewind,",
-  "trackFile, trackTool, codexArgs, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
+  "exports.test = { normalizeSettings, scopeOf, readSnapshot, sealCheckpoint, planRewind, chooseRewind,",
+  "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
   "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration };",
@@ -939,4 +939,32 @@ test("renderMarkdown renders GFM tables, blockquotes, hr, links, inline/block ma
   assert.ok(fallbackHtml.includes("Δ p<sub>b</sub>"));
   assert.ok(!fallbackHtml.includes("<a "));
   assert.ok(fallbackHtml.includes("&lt;script&gt;x&lt;/script&gt;"));
+});
+
+
+test("only a missing Codex rollout qualifies for resume recovery", () => {
+  assert.equal(plugin.isMissingCodexThread("Error: thread/resume: thread/resume failed: no rollout found for thread id 0001 (code -32600)"), true);
+  assert.equal(plugin.isMissingCodexThread("Error: thread/resume: authentication expired"), false);
+  assert.equal(plugin.isMissingCodexThread("Error: workspace contains no rollout found for thread id"), false);
+});
+
+
+test("rewind confirmation survives immediate modal remount and resolves on dismissal", async () => {
+  let modal;
+  const api = { ui: { openModal(value) { modal = value; } } };
+  const button = { dataset: { rewind: "both" } };
+  const container = () => ({
+    querySelectorAll(selector) { return selector === "[data-rewind]" ? [button] : []; },
+  });
+  const choice = plugin.chooseRewind(api, { changes: [] }, 1);
+  modal.render(container(), () => {})();
+  const close = modal.render(container(), () => {});
+  await Promise.resolve();
+  button.onclick();
+  close();
+  assert.equal(await choice, "both");
+
+  const dismissed = plugin.chooseRewind(api, {}, 1);
+  modal.render(container(), () => {})();
+  assert.equal(await dismissed, "cancel");
 });

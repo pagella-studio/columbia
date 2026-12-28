@@ -575,9 +575,11 @@
 
   function chooseRewind(api, plan, count) {
     return new Promise(resolve => {
+      let activeContainer = null;
       api.ui.openModal({
         title: "撤回 " + count + " 轮对话", width: "wide",
         render(container, close) {
+          activeContainer = container;
           const rows = (plan.changes || []).map(c => {
             const action = c.before === null ? "移除本轮新建文件" : c.after === null ? "恢复已删除文稿" : "恢复原文";
             return '<details><summary>' + action + ' · ' + escapeHtml(c.path) + '</summary></details>';
@@ -601,7 +603,10 @@
           for (const btn of container.querySelectorAll("[data-rewind]")) {
             btn.onclick = () => { resolve(btn.dataset.rewind); close(); };
           }
-          return () => resolve("cancel");
+          return () => {
+            if (activeContainer === container) activeContainer = null;
+            queueMicrotask(() => { if (!activeContainer) resolve("cancel"); });
+          };
         },
       });
     });
@@ -2300,6 +2305,10 @@ function sameQuestionList(a, b) {
     if (type === "mcp_tool_call") return { name: `MCP · ${item.tool || item.name || "tool"}`, summary: summarize(item.arguments || "", 140) };
     if (type === "web_search") return { name: "网络搜索", summary: summarize(item.query || "", 140) };
     return { name: type || "tool", summary: summarize(item, 140) };
+  }
+
+  function isMissingCodexThread(message) {
+    return /\bthread\/resume\b[^\r\n]*\bno rollout found for thread id\b/i.test(message);
   }
 
   function codexArgs(cfg, cwd, conversationId, inline) {
@@ -5774,100 +5783,145 @@ function sameQuestionList(a, b) {
       startAcpRun("antigravity", run, session, prompt, buildReplayPrompt, options);
     }
 
-    function startCodexRun(run, session, prompt, inline) {
-      const cfg = run.cfg;
-      let file = (cfg.executable || "codex").trim();
-      const cwd = run.cwd;
-      const args = codexArgs(cfg, cwd, inline || run.review ? "" : session.conversationId, inline || run.review);
+    async function runCodexAttempt(run, file, conversationId, prompt) {
+      const args = codexArgs(run.cfg, run.cwd, conversationId, run.review);
       if (run.review) args.splice(-1, 1, "review", "--uncommitted");
-      const state = { text: "", stderr: [], terminal: false, buffer: "" };
-      const fail = (message) => {
-        if (state.terminal) return;
-        state.terminal = true;
-        finishRun(run, { status: "error", error: message });
-        if (run.handle) void run.handle.kill().catch(() => {});
+      const stderr = [];
+      let text = "";
+      let outcome = null;
+      let started = false;
+      let resolveExit;
+      const exited = new Promise(resolve => { resolveExit = resolve; });
+      const spawning = spawnCli(api, {
+        file, args, cwd: run.cwd,
+        onEvent(event) {
+          if (event.type === "exit") {
+            resolveExit(event.code);
+            return;
+          }
+          if (run.finished) return;
+          if (event.type === "stderr" && event.line) {
+            stderr.push(stripAnsi(event.line));
+            if (stderr.length > 15) stderr.shift();
+          } else if (event.type === "error") {
+            outcome = { status: "error", error: event.message || "Codex 进程错误" };
+            void run.terminateCodex?.().catch(() => {});
+          }
+          if (event.type !== "stdout") return;
+          let data;
+          try { data = JSON.parse(event.line || ""); } catch { return; }
+          if (typeof data?.type !== "string") return;
+          if (data.type === "thread.started" || data.type === "turn.started" || data.type.startsWith("item.")) started = true;
+          // The host drains stdout before exit, including file events emitted during termination.
+          if (data.type === "item.completed" && data.item?.type === "file_change" && data.item.status === "completed") {
+            for (const change of data.item.changes || []) trackFile(run, change.path);
+          }
+          if (run.stopResult) return;
+          if (data.type === "thread.started" && data.thread_id && !run.review) {
+            run.session.conversationId = data.thread_id;
+            run.session.replayHistory = false;
+            persistSessions();
+          } else if (data.type === "item.started" || data.type === "item.updated" || data.type === "item.completed") {
+            const item = data.item || {};
+            if (item.type === "reasoning") {
+              const thoughtText = typeof item.text === "string"
+                ? item.text
+                : (Array.isArray(item.summary) ? item.summary.map((s) => (typeof s === "string" ? s : s?.text || "")).filter(Boolean).join("\n") : "");
+              const key = item.id || "";
+              if (thoughtText && !(key && run.codexThoughtIds && run.codexThoughtIds.has(key))) {
+                if (key && data.type === "item.completed") {
+                  if (!run.codexThoughtIds) run.codexThoughtIds = new Set();
+                  run.codexThoughtIds.add(key);
+                }
+                if (data.type === "item.completed") appendAssistantThought(run, thoughtText, key);
+              }
+            } else if (item.type === "agent_message" && data.type === "item.completed") {
+              if (run.assistant.thought && run.assistant.thoughtStartedAt && !run.assistant.thoughtDurationMs) {
+                finishThoughtTypewriter(run.assistant);
+                queueRender();
+              }
+              const piece = item.text || "";
+              text = text ? `${text}\n${piece}` : piece;
+              setAssistantContent(run, text);
+            } else if (["command_execution", "file_change", "mcp_tool_call", "web_search"].includes(item.type)) {
+              const info = codexToolInfo(item);
+              const isFailed = data.type === "item.completed" && (item.status === "failed" || (item.exit_code != null && item.exit_code !== 0));
+              addOrUpdateTool(run.assistant, item.id || info.name, {
+                ...info,
+                ...(item.command ? { inputSummary: clipWorkflowText(item.command, WORKFLOW_DETAIL_MAX_LEN) } : {}),
+                ...(data.type === "item.completed" && item.aggregated_output ? { outputSummary: clipWorkflowText(item.aggregated_output, WORKFLOW_DETAIL_MAX_LEN) } : {}),
+                ...(isFailed ? { error: clipWorkflowText(item.error || item.aggregated_output || `exit ${item.exit_code ?? "failed"}`, WORKFLOW_DETAIL_MAX_LEN) } : {}),
+                status: data.type === "item.completed" ? (isFailed ? "error" : "done") : "running",
+              });
+              queueRender();
+            }
+          } else if (data.type === "turn.completed") {
+            outcome = { status: "done", finalText: text, usage: normalizeUsage(data.usage) };
+          } else if (data.type === "turn.failed") {
+            outcome = { status: "error", error: data.error?.message || "Codex 运行失败" };
+          } else if (data.type === "error") {
+            outcome = { status: "error", error: data.message || "Codex 错误" };
+          }
+        },
+      });
+      run.terminateCodex = async () => (await spawning).kill();
+      const handle = await spawning;
+      run.handle = handle;
+      if (outcome?.status === "error") {
+        void handle.kill().catch(() => {});
+      } else if (!run.stopResult && canRun(run)) {
+        try {
+          if (!run.review) await handle.write(prompt);
+          if (!run.stopResult) await handle.closeStdin();
+        } catch (error) {
+          // A fast CLI exit can close stdin before the bridge resolves the write.
+          // Prefer its drained stderr and exit result over the pipe error.
+          if (!run.stopResult) {
+            stderr.push(errorMessage(error));
+            void handle.kill().catch(() => {});
+          }
+        }
+      } else if (disposed || run.finished || activeRuns.get(run.session.id) !== run) {
+        void handle.kill().catch(() => {});
+      }
+      const exitCode = await exited;
+      run.terminateCodex = null;
+      run.handle = null;
+      const diagnostics = [outcome?.error, ...stderr].filter(Boolean).join("\n");
+      return {
+        missingThread: Boolean(conversationId) && !started && exitCode !== 0 && isMissingCodexThread(diagnostics),
+        outcome: run.stopResult || (exitCode === 0 && outcome?.status === "done" ? outcome : {
+          status: "error", error: outcome?.error || diagnostics || `Codex CLI 已退出（${exitCode}）`,
+        }),
       };
-      const succeed = (text, usage) => {
-        if (state.terminal) return;
-        state.terminal = true;
-        finishRun(run, { status: "done", finalText: text || state.text || "", usage: normalizeUsage(usage) });
-        if (run.handle) void run.handle.kill().catch(() => {});
-      };
+    }
+
+    function startCodexRun(run, session, prompt, buildReplayPrompt) {
       (async () => {
         try {
-          file = await resolveProviderExecutable(api, "codex", cfg.executable);
-          if (!canRun(run)) return;
-          run.handle = await spawnCli(api, {
-            file, args, cwd,
-            onEvent: (event) => {
-              if (run.finished) return;
-              if (event.type === "stderr") {
-                if (event.line) { state.stderr.push(stripAnsi(event.line)); if (state.stderr.length > 15) state.stderr.shift(); }
-                return;
-              }
-              if (event.type === "error") { fail(event.message || "Codex 进程错误"); return; }
-              if (event.type === "exit") {
-                if (!state.terminal) fail(state.stderr.slice(-5).join("\n") || `Codex CLI 已退出（${event.code}）`);
-                return;
-              }
-              if (event.type !== "stdout") return;
-              let data;
-              try { data = JSON.parse(event.line || ""); } catch { return; }
-              if (data.type === "thread.started" && data.thread_id && !run.review) {
-                session.conversationId = data.thread_id;
-                session.replayHistory = false;
-                persistSessions();
-              } else if (data.type === "item.started" || data.type === "item.updated" || data.type === "item.completed") {
-                const item = data.item || {};
-                if (item.type === "reasoning") {
-                  const thoughtText = typeof item.text === "string"
-                    ? item.text
-                    : (Array.isArray(item.summary) ? item.summary.map((s) => (typeof s === "string" ? s : s?.text || "")).filter(Boolean).join("\n") : "");
-                  const key = item.id || "";
-                  if (thoughtText && !(key && run.codexThoughtIds && run.codexThoughtIds.has(key))) {
-                    if (key && data.type === "item.completed") {
-                      if (!run.codexThoughtIds) run.codexThoughtIds = new Set();
-                      run.codexThoughtIds.add(key);
-                    }
-                    if (data.type === "item.completed") appendAssistantThought(run, thoughtText, key);
-                  }
-                } else if (item.type === "agent_message" && data.type === "item.completed") {
-                  if (run.assistant.thought && run.assistant.thoughtStartedAt && !run.assistant.thoughtDurationMs) {
-                    finishThoughtTypewriter(run.assistant);
-                    queueRender();
-                  }
-                  const piece = item.text || "";
-                  state.text = state.text ? `${state.text}\n${piece}` : piece;
-                  setAssistantContent(run, state.text);
-                } else if (["command_execution", "file_change", "mcp_tool_call", "web_search"].includes(item.type)) {
-                  if (item.type === "file_change" && data.type === "item.completed" && item.status === "completed") {
-                    for (const change of item.changes || []) trackFile(run, change.path);
-                  }
-                  const info = codexToolInfo(item);
-                  const isFailed = data.type === "item.completed" && (item.status === "failed" || (item.exit_code != null && item.exit_code !== 0));
-                  addOrUpdateTool(run.assistant, item.id || info.name, {
-                    ...info,
-                    ...(item.command ? { inputSummary: clipWorkflowText(item.command, WORKFLOW_DETAIL_MAX_LEN) } : {}),
-                    ...(data.type === "item.completed" && item.aggregated_output ? { outputSummary: clipWorkflowText(item.aggregated_output, WORKFLOW_DETAIL_MAX_LEN) } : {}),
-                    ...(isFailed ? { error: clipWorkflowText(item.error || item.aggregated_output || `exit ${item.exit_code ?? "failed"}`, WORKFLOW_DETAIL_MAX_LEN) } : {}),
-                    status: data.type === "item.completed" ? (isFailed ? "error" : "done") : "running",
-                  });
-                  queueRender();
-                }
-              } else if (data.type === "turn.completed") {
-                succeed(state.text, data.usage);
-              } else if (data.type === "turn.failed") {
-                fail((data.error && data.error.message) || "Codex 运行失败");
-              } else if (data.type === "error") {
-                fail(data.message || "Codex 错误");
-              }
-            },
-          });
-          if (!canRun(run)) { void run.handle.kill().catch(() => {}); return; }
-          if (!run.review) await run.handle.write(prompt);
-          await run.handle.closeStdin();
+          const file = await resolveProviderExecutable(api, "codex", run.cfg.executable);
+          if (run.stopResult) { finishRun(run, run.stopResult); return; }
+          if (!canRun(run)) {
+            if (run.stopResult) finishRun(run, run.stopResult);
+            return;
+          }
+          const attempt = await runCodexAttempt(run, file, run.review ? "" : session.conversationId, prompt);
+          if (!attempt.missingThread || run.stopResult || !canRun(run)) {
+            finishRun(run, run.stopResult || attempt.outcome);
+            return;
+          }
+          session.conversationId = "";
+          session.replayHistory = true;
+          session.rulesFingerprint = "";
+          session.contextUsage = null;
+          persistSessions();
+          api.notify("Codex 旧线程已丢失，正在重放本地对话并恢复本轮");
+          const replay = buildReplayPrompt();
+          run.rulesFingerprint = replay.rulesFingerprint;
+          const recovered = await runCodexAttempt(run, file, "", replay.prompt);
+          finishRun(run, recovered.outcome);
         } catch (error) {
-          fail(`无法启动 Codex CLI（${file}）：${errorMessage(error)}。请确认已安装并登录 Codex CLI，或在独立设置页填写可执行文件的完整路径。`);
+          finishRun(run, run.stopResult || { status: "error", error: errorMessage(error) });
         }
       })();
     }
@@ -5986,7 +6040,7 @@ function sameQuestionList(a, b) {
         if (inlineOnlyImages.length) {
           api.notify("Codex CLI 暂不支持内联发送剪切板图片；本地路径图片已作为文件路径附带。");
         }
-        startCodexRun(run, session, prompt, false);
+        startCodexRun(run, session, prompt, buildReplayPrompt);
       } else startAcpRun("deepseek", run, session, prompt, buildReplayPrompt);
     }
 
@@ -5997,11 +6051,25 @@ function sameQuestionList(a, b) {
       return false;
     }
 
+    function requestCodexStop(run, result) {
+      if (run.stopResult) return;
+      run.stopResult = result;
+      void run.terminateCodex?.().catch(error => {
+        if (run.finished || disposed) return;
+        run.stopResult = null;
+        api.notify("Codex 进程未确认停止：" + errorMessage(error));
+      });
+    }
+
     function stopRun(run) {
       if (!run) return;
       if (run.finished) {
         const typewriter = streamTypewriters.get(run.assistant.id);
         if (typewriter?.pendingFinish) flushTypewriter(typewriter);
+        return;
+      }
+      if (run.provider === "codex") {
+        requestCodexStop(run, { status: "canceled", error: "已停止" });
         return;
       }
       if (run.provider === "antigravity" || run.provider === "deepseek") {
@@ -6656,8 +6724,12 @@ function sameQuestionList(a, b) {
       }
       for (const run of [...activeRuns.values()]) {
         if (run.scope === scopeOf(resolveWorkspaceContext(api))) continue;
-        if (run.handle) void run.handle.kill().catch(() => {});
-        finishRun(run, { status: "error", error: "工作区已变更，当前任务已停止" });
+        const result = { status: "error", error: "工作区已变更，当前任务已停止" };
+        if (run.provider === "codex") requestCodexStop(run, result);
+        else {
+          if (run.handle) void run.handle.kill().catch(() => {});
+          finishRun(run, result);
+        }
       }
       queueRender();
     }
