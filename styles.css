@@ -165,9 +165,14 @@
 .columbia-msg-status { font-size: 10.5px; }
 .columbia-msg-status.running { color: var(--col-accent); }
 .columbia-msg-status.error { color: var(--col-danger); }
-.columbia-msg-usage { margin-left: auto; font-family: ui-monospace, Consolas, monospace; font-size: 10px; opacity: 0.8; }
-.columbia-msg-footer { display: flex; align-items: center; justify-content: flex-end; min-height: 14px; padding-right: 2px; }
-.columbia-msg-footer .columbia-msg-usage { margin-left: 0; }
+.columbia-msg-usage {
+  color: var(--text-secondary, var(--col-muted));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.columbia-msg-footer { margin-top: 4px; padding-right: 2px; text-align: right; }
 .columbia-msg-content { line-height: 1.72; word-break: break-word; }
 .columbia-stream-caret {
   display: inline-block; width: 2px; height: 1.02em; margin-left: 3px;
