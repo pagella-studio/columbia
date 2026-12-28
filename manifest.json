@@ -1,12 +1,24 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "全面增强 Markdown 渲染：支持 GFM 表格、KaTeX 公式、链接跳转、引用块与代码块复制。",
+  "releaseNotes": "重构回答前工作流为统一时间线（交错思考/工具/ACP plan、实时计时、自动分组与二级详情展开），新增正文示例 Preview/Raw 切换，并提升 token 用量可读性。",
   "changelog": [
+    {
+      "version": "1.2.0",
+      "date": "2026-12-28",
+      "summary": "统一工作流时间线与界面体验优化",
+      "items": [
+        { "tag": "feat", "text": "重构回答前工作流为统一时间线容器，按真实顺序交错展示思考、工具调用与 ACP plan 任务清单，运行中限高展开并实时计时，落笔/完成后自动收起" },
+        { "tag": "feat", "text": "连续同类只读/搜索工具自动合并分组；单步工具支持二级展开参数/输出/错误详情、显示耗时并点击文件路径跳转；思考片段支持轻量 Markdown 渲染" },
+        { "tag": "feat", "text": "工具事件上限放宽至 120 条并截断长摘要；失败项以红色徽标高亮并默认展开；兼容旧会话 toolEvents 与 thought 字段" },
+        { "tag": "feat", "text": "回复中的正文示例支持 Preview / Raw 分段切换，便于复制原始 Markdown" },
+        { "tag": "ui", "text": "将回复底部 token 用量调整为 12 px 界面字体提升对比度，并明确自动执行模式下后端仍可请求确认" }
+      ]
+    },
     {
       "version": "1.1.0",
       "date": "2026-12-28",
