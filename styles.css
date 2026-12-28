@@ -132,6 +132,10 @@
 
 /* Conversation */
 .columbia-msg { width: 100%; max-width: 880px; margin: 0 auto 18px; display: flex; flex-direction: column; gap: 6px; }
+.columbia-msg:not(:nth-last-child(-n+4)) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 120px;
+}
 .columbia-msg-user { align-items: flex-end; }
 .columbia-msg-contexts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 88%; }
 .columbia-msg-contexts .columbia-context-chip { background: var(--col-bg); }
