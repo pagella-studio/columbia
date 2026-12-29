@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml, findAutoApproveAcpPermissionOption, findAutoRejectAcpPermissionOutcome };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, extractColumbiaApplyRequests, normalizeApplyStates, findTextRangeInDoc, computeCombinedEditSpan, resolveExampleApplyTarget, renderApplyCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml, findAutoApproveAcpPermissionOption, findAutoRejectAcpPermissionOutcome };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -100,7 +100,7 @@ test("unified workflow renders ACP plan, error badge, legacy fallback, and caps 
     toolEvents: [{ kind: "execute", status: "error", detail: "boom", error: "exit 1" }],
   };
   const html = plugin.renderWorkflowHtml(legacy, { hasAnswer: true });
-  assert.match(html, /data-workflow="timeline" open/); // auto-open when error exists
+  assert.match(html, /data-workflow="timeline">/); // auto-open when error exists
   assert.match(html, /columbia-wf-plan-count">1\/3/);
   assert.match(html, /columbia-wf-badge is-error">1 项失败/);
   assert.match(html, /旧会话思考/);
@@ -1207,6 +1207,14 @@ test("chronological timelineBlocks interleave thought, text, tools, question, an
   assert.equal(grouped.at(-1).type, "tool_group");
   assert.equal(grouped.at(-1).items.length, 2);
 
+  // While the turn is running, prior thought blocks and tool groups stay expanded by default.
+  const runningHtml = plugin.renderTimelineBlocksHtml(assistant, {
+    renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
+    renderTextMarkdown: (raw) => `<p>${raw}</p>`,
+  });
+  assert.match(runningHtml, /<details class="columbia-tl-thought" data-tl-node="thought:[^"]+" open>/);
+  assert.match(runningHtml, /<details class="columbia-tl-tool-group" data-tl-node="tlgroup:[^"]+" open>/);
+
   plugin.appendTimelineText(assistant, "最终结论。", "delta", t0 + 3600);
   plugin.sealTimelineOpenBlocks(assistant, t0 + 4000, { removeEmptyWaiting: true });
 
@@ -1227,6 +1235,8 @@ test("chronological timelineBlocks interleave thought, text, tools, question, an
   assert.match(doneHtml, /已读取 2 个文件/);
   assert.match(doneHtml, /最终结论。/);
   assert.doesNotMatch(doneHtml, /正在思考/);
+  assert.doesNotMatch(doneHtml, /<details class="columbia-tl-thought"[^>]*\bopen\b/);
+  assert.doesNotMatch(doneHtml, /<details class="columbia-tl-tool-group"[^>]*\bopen\b/);
 });
 
 
@@ -1372,4 +1382,137 @@ test("thought typewriter targets the active unsealed thought block and renders d
 
   assert.match(src, /const rawText = tw\.displayed;/);
   assert.doesNotMatch(src, /activeThoughtDisplay: thoughtTw && !thoughtTw\.done \? undefined : undefined/);
+});
+
+test("example blocks render Apply button and preserve applied state", () => {
+  const source = "> [!EXAMPLE]\n> 改写后的内容。";
+  const html = plugin.renderMarkdown(source, { exampleViews: true });
+  assert.match(html, /data-example-apply="0"/);
+  assert.match(html, />应用<\/button>/);
+
+  const appliedHtml = plugin.renderMarkdown(source, {
+    exampleViews: true,
+    appliedExamples: new Set(["0"]),
+  });
+  assert.match(appliedHtml, /class="columbia-example-apply is-applied"/);
+  assert.match(appliedHtml, />已应用<\/button>/);
+
+  const streamHtml = plugin.renderMarkdown(source, { exampleViews: false });
+  assert.doesNotMatch(streamHtml, /data-example-apply/);
+});
+
+test("extractColumbiaApplyRequests parses edits and prompt blocks and handles streaming", () => {
+  const raw = [
+    "建议如下：",
+    "```columbia-apply",
+    JSON.stringify({
+      summary: "替换第 7 行表述",
+      path: "4.3_泄漏参数联合反演方法.md",
+      edits: [{ search: "反演前先前置标定", replace: "反演前先标定" }],
+    }),
+    "```",
+    "```columbia-apply",
+    JSON.stringify({
+      summary: "统一更新相关表述",
+      path: "4.3_泄漏参数联合反演方法.md",
+      prompt: "按上述方案统一更新 4.3_泄漏参数联合反演方法.md 中的相关表述",
+    }),
+    "```",
+  ].join("\n");
+  const parsed = plugin.extractColumbiaApplyRequests(raw);
+  assert.equal(parsed.content, "建议如下：");
+  assert.equal(parsed.pending, false);
+  assert.equal(parsed.requests.length, 2);
+  assert.equal(parsed.requests[0].kind, "edits");
+  assert.equal(parsed.requests[0].edits[0].search, "反演前先前置标定");
+  assert.equal(parsed.requests[1].kind, "prompt");
+
+  const streaming = plugin.extractColumbiaApplyRequests("说明\n```columbia-apply\n{\"summary\":\"unclosed");
+  assert.equal(streaming.content, "说明");
+  assert.equal(streaming.pending, true);
+  assert.equal(streaming.requests.length, 0);
+
+  const invalid = plugin.extractColumbiaApplyRequests("前文\n```columbia-apply\n{not json}\n```");
+  assert.equal(invalid.requests.length, 0);
+  assert.match(invalid.content, /\{not json\}/);
+});
+
+test("findTextRangeInDoc and computeCombinedEditSpan match accurately and reject conflicts", () => {
+  const crlfDoc = "第一行\r\n目标甲\r\n中间行\r\n目标乙\r\n末尾";
+  const single = plugin.findTextRangeInDoc(crlfDoc, "目标甲\n中间行");
+  assert.equal(single.ok, true);
+  assert.equal(single.expectedText, "目标甲\r\n中间行");
+
+  const dup = plugin.findTextRangeInDoc("aa bb aa", "aa");
+  assert.equal(dup.ok, false);
+
+  const missing = plugin.findTextRangeInDoc("hello world", "absent");
+  assert.equal(missing.ok, false);
+
+  const combined = plugin.computeCombinedEditSpan("L1\nfoo\nL3\nbar\nL5", [
+    { search: "bar", replace: "BAR" },
+    { search: "foo", replace: "FOO" },
+  ]);
+  assert.equal(combined.ok, true);
+  assert.equal(combined.startLine, 2);
+  assert.equal(combined.expectedText, "foo\nL3\nbar");
+  assert.equal(combined.proposed, "FOO\nL3\nBAR");
+
+  const overlap = plugin.computeCombinedEditSpan("abcdef", [
+    { search: "abcd", replace: "X" },
+    { search: "cdef", replace: "Y" },
+  ]);
+  assert.equal(overlap.ok, false);
+});
+
+test("resolveExampleApplyTarget, renderApplyCardsHtml, and applyStates persistence work cleanly", () => {
+  const doc = "前缀\n需要改写的原文\n后缀";
+  const from = doc.indexOf("需要改写的原文");
+  const to = from + "需要改写的原文".length;
+  const snapshot = { docId: "d1", path: "C:/w/a.md", markdown: doc, selection: { from: 0, to: 0 } };
+
+  const fromCtx = plugin.resolveExampleApplyTarget(snapshot, [
+    { kind: "selection", docId: "d1", path: "C:/w/a.md", from, to, text: "需要改写的原文" },
+  ]);
+  assert.equal(fromCtx.ok, true);
+  assert.equal(fromCtx.startLine, 2);
+  assert.equal(fromCtx.expectedText, "需要改写的原文");
+
+  // Shifted offset still locates unique original text.
+  const shifted = plugin.resolveExampleApplyTarget(
+    { ...snapshot, markdown: "新增行\n" + doc },
+    [{ kind: "selection", docId: "d1", path: "C:/w/a.md", from, to, text: "需要改写的原文" }]
+  );
+  assert.equal(shifted.ok, true);
+  assert.equal(shifted.startLine, 3);
+
+  // Fallback to current editor selection when no prior selection context exists.
+  const fromSel = plugin.resolveExampleApplyTarget(
+    { ...snapshot, selection: { from, to } },
+    []
+  );
+  assert.equal(fromSel.ok, true);
+  assert.equal(fromSel.expectedText, "需要改写的原文");
+
+  const none = plugin.resolveExampleApplyTarget(snapshot, []);
+  assert.equal(none.ok, false);
+
+  const requests = [
+    { kind: "edits", summary: "局部替换", path: "C:/w/a.md", edits: [{ search: "x", replace: "y" }] },
+    { kind: "prompt", summary: "整篇同步", path: "C:/w/a.md", prompt: "执行同步" },
+  ];
+  const latestHtml = plugin.renderApplyCardsHtml("m1", requests, { isLatest: true, states: { "0": "applied" } });
+  assert.match(latestHtml, /data-apply-index="0" disabled>已应用<\/button>/);
+  assert.match(latestHtml, /data-apply-index="1">应用<\/button>/);
+
+  const staleHtml = plugin.renderApplyCardsHtml("m1", requests, { isLatest: false });
+  assert.match(staleHtml, /data-apply-index="0">应用<\/button>/);
+  assert.match(staleHtml, /data-apply-index="1" disabled>已跳过<\/button>/);
+
+  const [restored] = plugin.normalizeSessions([{
+    id: "s1",
+    provider: "antigravity",
+    messages: [{ id: "m1", role: "assistant", content: "ok", applyStates: { "0": "applied", "1": "invalid" } }],
+  }]);
+  assert.deepEqual(restored.messages[0].applyStates, { "0": "applied" });
 });

@@ -276,6 +276,89 @@
   outline: 1px solid var(--col-muted);
   outline-offset: -1px;
 }
+.columbia-example-sep {
+  width: 1px;
+  height: 12px;
+  align-self: center;
+  margin: 0 2px;
+  background: var(--col-border);
+}
+.columbia-example-switch .columbia-example-apply {
+  color: var(--col-text);
+  font-weight: 500;
+}
+.columbia-example-switch .columbia-example-apply:hover {
+  background: color-mix(in srgb, var(--col-text) 8%, transparent);
+}
+.columbia-example-switch .columbia-example-apply.is-applied {
+  color: var(--col-ok);
+  cursor: default;
+}
+.columbia-apply-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.columbia-apply-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--col-border);
+  border-radius: var(--pagella-radius-md, 10px);
+  background: color-mix(in srgb, var(--col-panel) 82%, transparent);
+}
+.columbia-apply-card.is-stale {
+  opacity: 0.62;
+}
+.columbia-apply-meta {
+  min-width: 0;
+  flex: 1;
+}
+.columbia-apply-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--col-text);
+  line-height: 1.4;
+}
+.columbia-apply-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--col-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.columbia-apply-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--pagella-radius-sm, 7px);
+  background: var(--col-inverse-bg);
+  color: var(--col-inverse-fg);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+.columbia-apply-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.columbia-apply-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.columbia-apply-btn.is-applied,
+.columbia-apply-btn.is-applied:disabled {
+  opacity: 1;
+  background: var(--col-ok-soft, color-mix(in srgb, var(--col-ok) 12%, transparent));
+  color: var(--col-ok);
+  border-color: color-mix(in srgb, var(--col-ok) 25%, transparent);
+}
 .columbia-example [hidden] { display: none; }
 .columbia-example-raw {
   display: block;

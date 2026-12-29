@@ -1172,10 +1172,15 @@
 
     function renderExample(lines, index) {
       const raw = options.rawExamples?.has(String(index));
+      const applied = options.appliedExamples?.has(String(index));
+      const applyBtnHtml = options.exampleViews
+        ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${index}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
+        : "";
       return `<blockquote class="columbia-example" data-columbia-example="${index}" data-mode="${raw ? "raw" : "preview"}">
         <div class="columbia-example-switch" role="group" aria-label="Example view">
           <button type="button" data-example-view="preview" aria-pressed="${!raw}">Preview</button>
           <button type="button" data-example-view="raw" aria-pressed="${Boolean(raw)}">Raw</button>
+          ${applyBtnHtml}
         </div>
         <div data-example-preview${raw ? " hidden" : ""}>${renderBlocks(lines, false)}</div>
         <textarea class="columbia-example-raw" data-example-raw readonly spellcheck="false" aria-label="Raw Markdown"${raw ? "" : " hidden"}>\n${escapeHtml(lines.join("\n"))}</textarea>
@@ -1697,6 +1702,7 @@ function sameQuestionList(a, b) {
         questions: Array.isArray(m.questions) ? m.questions.map(normalizeQuestionItem).filter(Boolean).slice(0, 6) : undefined,
         questionAnswers: normalizeQuestionAnswers(m.questionAnswers),
         questionRounds: normalizeQuestionRounds(m.questionRounds),
+        applyStates: normalizeApplyStates(m.applyStates),
         contexts: normalizeChatContexts(m.contexts),
         images: normalizeChatImages(m.images),
         files: normalizeChatFiles(m.files),
@@ -2399,7 +2405,7 @@ function sameQuestionList(a, b) {
           ? `<div class="columbia-tl-waiting"><span></span><span></span><span></span><em>正在等待回复…</em></div>`
           : (renderThoughtMd ? renderThoughtMd(rawText, isLive) : escapeHtml(rawText).replace(/\n/g, "<br>"));
         const nodeKey = `thought:${node.id}`;
-        const openAttrs = timelineOpenAttrs(nodeKey, tlChoices, isLive);
+        const openAttrs = timelineOpenAttrs(nodeKey, tlChoices, running);
         return `<details class="columbia-tl-thought${isLive ? " is-streaming" : ""}"${openAttrs}>
           <summary class="columbia-tl-summary">${headerHtml}</summary>
           <div class="columbia-thought-body${isLive && !node.waiting ? " is-streaming" : ""}">${bodyHtml}${isLive && !node.waiting && rawText ? `<span class="columbia-stream-caret" aria-hidden="true"></span>` : ""}</div>
@@ -2412,7 +2418,7 @@ function sameQuestionList(a, b) {
         const summary = summarizeTimelineToolGroup(node.items, running);
         const isLive = running && summary.active > 0;
         const groupKey = `tlgroup:${node.id}`;
-        const defaultOpen = isLive || summary.errors > 0;
+        const defaultOpen = running;
         const openAttrs = timelineOpenAttrs(groupKey, tlChoices, defaultOpen);
         const errorBadge = summary.errors > 0 ? `<span class="columbia-wf-badge is-error">${summary.errors} 项失败</span>` : "";
         const dur = !isLive && node.durationMs > 0 ? `<span class="columbia-wf-dur">${escapeHtml(formatWorkflowDuration(node.durationMs, true))}</span>` : "";
@@ -2433,8 +2439,9 @@ function sameQuestionList(a, b) {
         const parsed = allKnownQuestions.length > 0
           ? { content: stripAcpQuestionEcho(sourceText, allKnownQuestions), questions: [], pending: false }
           : extractColumbiaQuestions(sourceText);
-        const mdHtml = parsed.content
-          ? (renderTextMd ? renderTextMd(parsed.content, isActiveText && activeTextStreaming) : escapeHtml(parsed.content))
+        const parsedApply = extractColumbiaApplyRequests(parsed.content);
+        const mdHtml = parsedApply.content
+          ? (renderTextMd ? renderTextMd(parsedApply.content, isActiveText && activeTextStreaming) : escapeHtml(parsedApply.content))
           : "";
         const inlineQuestionCards = !hasNativeQuestions && parsed.questions.length > 0
           ? renderQuestionCardsHtml(
@@ -2674,7 +2681,7 @@ function sameQuestionList(a, b) {
       ? `<span class="columbia-wf-elapsed" data-wf-started-at="${message.workflowStartedAt}">${escapeHtml(formatWorkflowDuration(Date.now() - message.workflowStartedAt, true))}</span>`
       : (totalMs > 0 && isStreamingActive ? `<span class="columbia-wf-elapsed">${escapeHtml(formatWorkflowDuration(totalMs, true))}</span>` : "");
 
-    const defaultOpen = isStreamingActive || counts.errors > 0;
+    const defaultOpen = isStreamingActive;
     const openItems = opts.openItems instanceof Set ? opts.openItems : null;
     const grouped = groupWorkflowSteps(steps);
     const thoughtStreaming = Boolean(opts.thoughtStreaming);
@@ -3434,6 +3441,7 @@ function sameQuestionList(a, b) {
     if (!nativeQuestions) {
       lines.push("- 当前宿主不支持原生 ask_question 弹窗。若需要向用户发起单选/多选提问（如 /grill-me 访谈或方案确认），请在回复末尾输出一个 fenced JSON 代码块（语言标记固定为 columbia-question），宿主会自动渲染为可点击的选项卡片。示例：\n```columbia-question\n{\"question\":\"问题标题\",\"multi\":false,\"options\":[\"(推荐) 选项一\",\"选项二\",\"选项三\"]}\n```\n每次访谈优先只问 1 个关键问题，推荐项放首位并加前缀 \"(推荐) \"；multi 为 true 时允许多选。不要声称“没有预设选项”或等待原生弹窗。");
     }
+    lines.push("- 若你在回复中提出了可直接落盘的修改，可在回复末尾附带一个 fenced JSON 代码块（语言标记固定为 columbia-apply），宿主会自动渲染为底部的「应用」确认卡片（用户也可以忽略卡片直接继续输入新需求）：\n  1) 精确替换（推荐用于明确的局改，可一次原子审查）：\n```columbia-apply\n{\"summary\":\"统一“前置标定”表述\",\"path\":\"可选，相对或绝对路径\",\"edits\":[{\"search\":\"原文中唯一匹配的片段\",\"replace\":\"替换后的文本\"}]}\n```\n  2) 授权继续执行（用于跨多处/整篇统一调整且无需先枚举全部替换）：\n```columbia-apply\n{\"summary\":\"统一更新 4.3_泄漏参数联合反演方法.md 中的相关表述\",\"path\":\"4.3_泄漏参数联合反演方法.md\",\"prompt\":\"按上述方案直接更新 4.3_泄漏参数联合反演方法.md 中的相关表述\"}\n```\n输出 columbia-apply 后，正文不要再重复“如需修改请告诉我”。");
 
     const page = rules.page || {};
     const fonts = rules.fonts || {};
@@ -4083,6 +4091,231 @@ function sameQuestionList(a, b) {
   }
 
   const COLUMBIA_QUESTION_FENCE_RE = /```columbia-question[ \t]*\r?\n([\s\S]*?)```/g;
+  const COLUMBIA_APPLY_FENCE_RE = /```columbia-apply[ \t]*\r?\n([\s\S]*?)```/g;
+
+  function normalizeApplyStates(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (["applied", "rejected", "skipped"].includes(value)) out[String(key)] = value;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  function normalizeApplyRequest(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const summary = String(raw.summary ?? raw.title ?? raw.label ?? "").trim().slice(0, 240);
+    const path = typeof raw.path === "string" && raw.path.trim()
+      ? raw.path.trim().slice(0, 400)
+      : (typeof raw.file === "string" && raw.file.trim() ? raw.file.trim().slice(0, 400) : "");
+    if (Array.isArray(raw.edits) && raw.edits.length > 0) {
+      const edits = [];
+      for (const item of raw.edits.slice(0, 30)) {
+        if (!item || typeof item !== "object") continue;
+        const search = typeof item.search === "string" ? item.search : (typeof item.oldText === "string" ? item.oldText : (typeof item.before === "string" ? item.before : ""));
+        const replace = typeof item.replace === "string" ? item.replace : (typeof item.newText === "string" ? item.newText : (typeof item.after === "string" ? item.after : null));
+        if (!search || replace === null) continue;
+        const editPath = typeof item.path === "string" && item.path.trim() ? item.path.trim().slice(0, 400) : (typeof item.file === "string" && item.file.trim() ? item.file.trim().slice(0, 400) : "");
+        edits.push({ ...(editPath ? { path: editPath } : {}), search, replace });
+      }
+      if (edits.length > 0) {
+        return {
+          kind: "edits",
+          summary: summary || `应用 ${edits.length} 处修改`,
+          ...(path ? { path } : {}),
+          edits,
+        };
+      }
+    }
+    const prompt = String(raw.prompt ?? raw.instruction ?? "").trim().slice(0, 2000);
+    if (prompt) {
+      const files = Array.isArray(raw.files)
+        ? raw.files.map((f) => String(f || "").trim()).filter(Boolean).slice(0, 12)
+        : [];
+      return {
+        kind: "prompt",
+        summary: summary || prompt.slice(0, 80),
+        ...(path ? { path } : {}),
+        ...(files.length ? { files } : {}),
+        prompt,
+      };
+    }
+    return null;
+  }
+
+  function extractColumbiaApplyRequests(source) {
+    const text = String(source || "");
+    if (!text.includes("```columbia-apply")) {
+      return { content: text, requests: [], pending: false };
+    }
+    const requests = [];
+    let stripped = text.replace(COLUMBIA_APPLY_FENCE_RE, (full, body) => {
+      try {
+        const parsed = JSON.parse(body.trim());
+        const items = Array.isArray(parsed) ? parsed : [parsed];
+        let matched = 0;
+        for (const item of items) {
+          if (requests.length >= 6) break;
+          const normalized = normalizeApplyRequest(item);
+          if (normalized) {
+            requests.push(normalized);
+            matched += 1;
+          }
+        }
+        return matched > 0 ? "" : full;
+      } catch {
+        return full;
+      }
+    });
+    let pending = false;
+    const lastOpen = stripped.lastIndexOf("```columbia-apply");
+    if (lastOpen >= 0 && stripped.indexOf("```", lastOpen + 17) === -1) {
+      stripped = stripped.slice(0, lastOpen);
+      pending = true;
+    }
+    return {
+      content: stripped.replace(/\n{3,}/g, "\n\n").trim(),
+      requests,
+      pending,
+    };
+  }
+
+  function findTextRangeInDoc(markdown, search) {
+    const doc = String(markdown ?? "");
+    const needle = String(search ?? "");
+    if (!needle) return { ok: false, reason: "待替换的原文片段为空" };
+    const first = doc.indexOf(needle);
+    if (first >= 0) {
+      if (doc.indexOf(needle, first + 1) >= 0) {
+        return { ok: false, reason: "文档中存在多处相同原文，无法唯一定位，请先选中目标内容" };
+      }
+      return { ok: true, from: first, to: first + needle.length, expectedText: needle };
+    }
+    // Retry with CRLF/LF normalized matching while returning exact original document slice.
+    const normDoc = doc.replace(/\r\n/g, "\n");
+    const normNeedle = needle.replace(/\r\n/g, "\n");
+    const normFirst = normDoc.indexOf(normNeedle);
+    if (normFirst < 0) {
+      return { ok: false, reason: "未在目标文档中找到对应的原文片段，可能已被修改" };
+    }
+    if (normDoc.indexOf(normNeedle, normFirst + 1) >= 0) {
+      return { ok: false, reason: "文档中存在多处相同原文，无法唯一定位，请先选中目标内容" };
+    }
+    const mapOffset = (targetNormOffset) => {
+      let nIdx = 0;
+      let oIdx = 0;
+      while (oIdx < doc.length && nIdx < targetNormOffset) {
+        if (doc[oIdx] === "\r" && doc[oIdx + 1] === "\n") oIdx += 2;
+        else oIdx += 1;
+        nIdx += 1;
+      }
+      return oIdx;
+    };
+    const from = mapOffset(normFirst);
+    const to = mapOffset(normFirst + normNeedle.length);
+    return { ok: true, from, to, expectedText: doc.slice(from, to) };
+  }
+
+  function computeCombinedEditSpan(markdown, edits) {
+    const doc = String(markdown ?? "");
+    if (!Array.isArray(edits) || !edits.length) {
+      return { ok: false, reason: "没有可应用的修改项" };
+    }
+    const located = [];
+    for (const edit of edits) {
+      const hit = findTextRangeInDoc(doc, edit.search);
+      if (!hit.ok) return hit;
+      located.push({ ...hit, replace: String(edit.replace ?? "") });
+    }
+    located.sort((a, b) => a.from - b.from);
+    for (let i = 1; i < located.length; i++) {
+      if (located[i - 1].to > located[i].from) {
+        return { ok: false, reason: "多处修改范围重叠，无法合并应用" };
+      }
+    }
+    const spanFrom = located[0].from;
+    const spanTo = located.at(-1).to;
+    const expectedText = doc.slice(spanFrom, spanTo);
+    let proposed = "";
+    let cursor = spanFrom;
+    for (const item of located) {
+      proposed += doc.slice(cursor, item.from) + item.replace;
+      cursor = item.to;
+    }
+    proposed += doc.slice(cursor, spanTo);
+    const startLine = doc.slice(0, spanFrom).split(/\r?\n/).length;
+    return { ok: true, from: spanFrom, to: spanTo, expectedText, proposed, startLine };
+  }
+
+  function matchesDocPath(actualPath, requestedPath) {
+    if (!requestedPath) return true;
+    if (!actualPath) return false;
+    const actual = normalizedPath(actualPath);
+    const req = normalizedPath(requestedPath).replace(/^\.\//, "");
+    if (!req) return true;
+    return actual === req || actual.endsWith(`/${req}`) || basenameOf(actual) === basenameOf(req);
+  }
+
+  function resolveExampleApplyTarget(snapshot, priorContexts) {
+    if (!snapshot || typeof snapshot.markdown !== "string") {
+      return { ok: false, reason: "请先打开要应用的 Markdown 文档" };
+    }
+    const doc = snapshot.markdown;
+    const selections = (Array.isArray(priorContexts) ? priorContexts : []).filter((item) => {
+      if (!item || item.kind !== "selection" || !item.text) return false;
+      if (item.docId && snapshot.docId && item.docId === snapshot.docId) return true;
+      if (item.path && snapshot.path && matchesDocPath(snapshot.path, item.path)) return true;
+      return !item.docId && !item.path;
+    });
+    if (selections.length === 1) {
+      const ctx = selections[0];
+      const from = Number(ctx.from);
+      const to = Number(ctx.to);
+      if (Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from && to <= doc.length && doc.slice(from, to) === ctx.text) {
+        const startLine = doc.slice(0, from).split(/\r?\n/).length;
+        return { ok: true, from, to, expectedText: ctx.text, startLine };
+      }
+      const located = findTextRangeInDoc(doc, ctx.text);
+      if (located.ok) {
+        const startLine = doc.slice(0, located.from).split(/\r?\n/).length;
+        return { ok: true, from: located.from, to: located.to, expectedText: located.expectedText, startLine };
+      }
+    }
+    const sel = snapshot.selection;
+    if (sel && Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.to > sel.from && sel.to <= doc.length) {
+      const expectedText = doc.slice(sel.from, sel.to);
+      const startLine = doc.slice(0, sel.from).split(/\r?\n/).length;
+      return { ok: true, from: sel.from, to: sel.to, expectedText, startLine };
+    }
+    return { ok: false, reason: "请先在编辑器中选中要替换的原文，再点击「应用」" };
+  }
+
+  function renderApplyCardsHtml(messageId, requests, opts = {}) {
+    if (!Array.isArray(requests) || !requests.length) return "";
+    const isLatest = Boolean(opts.isLatest);
+    const busy = Boolean(opts.busy);
+    const states = opts.states && typeof opts.states === "object" ? opts.states : {};
+    const cards = requests.map((req, idx) => {
+      const state = states[String(idx)] || "";
+      const isApplied = state === "applied";
+      const isStale = !isLatest && !isApplied;
+      const disabled = busy || isApplied || (isStale && req.kind === "prompt");
+      const metaParts = [];
+      if (req.path) metaParts.push(basenameOf(req.path));
+      else if (req.files && req.files.length) metaParts.push(req.files.map((f) => basenameOf(f)).join("、"));
+      if (req.kind === "edits") metaParts.push(`${req.edits.length} 处替换`);
+      const subtitle = metaParts.join(" · ") || (req.kind === "prompt" ? "发送指令直接修改目标文件" : "在编辑器中预览差异并应用");
+      const btnLabel = isApplied ? "已应用" : (isStale && req.kind === "prompt" ? "已跳过" : "应用");
+      return `<div class="columbia-apply-card${isApplied ? " is-applied" : ""}${isStale ? " is-stale" : ""}" data-apply-card="${escapeHtml(messageId)}:${idx}">
+        <div class="columbia-apply-meta">
+          <div class="columbia-apply-title">${escapeHtml(req.summary)}</div>
+          <div class="columbia-apply-desc">${escapeHtml(subtitle)}</div>
+        </div>
+        <button type="button" class="columbia-apply-btn${isApplied ? " is-applied" : ""}" data-apply-action="trigger" data-message-id="${escapeHtml(messageId)}" data-apply-index="${idx}"${disabled ? " disabled" : ""}>${btnLabel}</button>
+      </div>`;
+    }).join("");
+    return `<div class="columbia-apply-cards">${cards}</div>`;
+  }
 
   function normalizeQuestionItem(raw) {
     if (!raw || typeof raw !== "object") return null;
@@ -4228,6 +4461,14 @@ function sameQuestionList(a, b) {
       app.submitQuestions && app.submitQuestions(input.dataset.messageId);
     });
     messagesNode.addEventListener("click", (event) => {
+      const applyBtn = event.target.closest("[data-apply-action]");
+      if (applyBtn && applyBtn.dataset.applyAction === "trigger") {
+        app.applyRequestedChange && app.applyRequestedChange(
+          applyBtn.dataset.messageId,
+          Number(applyBtn.dataset.applyIndex),
+        );
+        return;
+      }
       const permBtn = event.target.closest("[data-perm-action]");
       if (permBtn) {
         const msgId = permBtn.dataset.messageId;
@@ -5135,9 +5376,10 @@ function sameQuestionList(a, b) {
         ...(Array.isArray(typewriter.message.questionRounds) ? typewriter.message.questionRounds.flatMap((r) => r.questions || []) : []),
         ...(Array.isArray(typewriter.message.questions) ? typewriter.message.questions : []),
       ];
-      const streamText = allKnownQuestions.length
+      const streamTextRaw = allKnownQuestions.length
         ? stripAcpQuestionEcho(typewriter.displayed, allKnownQuestions)
         : typewriter.displayed;
+      const streamText = extractColumbiaApplyRequests(streamTextRaw).content;
       contentEl.innerHTML = streamText
         ? renderMarkdown(streamText)
         : thinkingMarkup();
@@ -5836,6 +6078,13 @@ function sameQuestionList(a, b) {
         if (!rawExamplesByMessage.has(id)) rawExamplesByMessage.set(id, new Set());
         rawExamplesByMessage.get(id).add(example.dataset.columbiaExample);
       }
+      const appliedExamplesByMessage = new Map();
+      for (const btn of messagesEl.querySelectorAll('[data-example-apply].is-applied')) {
+        const id = btn.closest(".columbia-msg-assistant")?.dataset.messageId;
+        if (!id) continue;
+        if (!appliedExamplesByMessage.has(id)) appliedExamplesByMessage.set(id, new Set());
+        appliedExamplesByMessage.get(id).add(btn.dataset.exampleApply);
+      }
       const workflowChoices = new Map();
       for (const block of messagesEl.querySelectorAll("[data-workflow-choice]")) {
         const id = block.closest(".columbia-msg-assistant")?.dataset.messageId;
@@ -5911,6 +6160,7 @@ function sameQuestionList(a, b) {
         const parsedQuestions = allKnownQuestions.length > 0
           ? { content: stripAcpQuestionEcho(displayContent, allKnownQuestions), questions: hasNativeQuestions ? message.questions : [], pending: false }
           : extractColumbiaQuestions(displayContent);
+        const parsedApply = extractColumbiaApplyRequests(parsedQuestions.content);
         const hasActiveToolAfterRounds =
           message.status === "running" &&
           rounds.length > 0 &&
@@ -5918,12 +6168,20 @@ function sameQuestionList(a, b) {
         const activeWorkingLabel = message.status === "running"
           ? runningStatusLabel(message, rounds.length)
           : "";
-        const contentHtml = parsedQuestions.content
-          ? renderMarkdown(parsedQuestions.content, {
+        const contentHtml = parsedApply.content
+          ? renderMarkdown(parsedApply.content, {
             exampleViews: !streaming && message.status !== "running",
             rawExamples: rawExamplesByMessage.get(message.id),
+            appliedExamples: appliedExamplesByMessage.get(message.id),
           })
-          : (message.status === "running" || parsedQuestions.pending ? thinkingMarkup(activeWorkingLabel || "Columbia 正在处理…") : "");
+          : (message.status === "running" || parsedQuestions.pending || parsedApply.pending ? thinkingMarkup(activeWorkingLabel || "Columbia 正在处理…") : "");
+        const applyCardsHtml = (!streaming && message.status !== "running" && parsedApply.requests.length > 0)
+          ? renderApplyCardsHtml(message.id, parsedApply.requests, {
+            isLatest: message === session.messages.at(-1),
+            busy: Boolean(activeRuns.has(session.id)),
+            states: message.applyStates || null,
+          })
+          : "";
         const roundCardsHtml = rounds.map((round, rIdx) =>
           renderQuestionCardsHtml(`${message.id}-r${rIdx}`, round.questions || [], false, null, round.answers || [])
         ).join("");
@@ -6009,6 +6267,7 @@ function sameQuestionList(a, b) {
               streaming: isLive,
               exampleViews: !isLive && message.status !== "running",
               rawExamples: rawExamplesByMessage.get(message.id),
+              appliedExamples: appliedExamplesByMessage.get(message.id),
             }),
           });
           const pendingNativeCardsHtml = hasNativeQuestions && message.status !== "running"
@@ -6020,6 +6279,7 @@ function sameQuestionList(a, b) {
             ${tlHtml}
             ${permissionHtml}
             ${pendingNativeCardsHtml}
+            ${applyCardsHtml}
             ${message.error ? `<div class="columbia-msg-error">${escapeHtml(message.error)}</div>` : ""}
             ${actions}
             ${usage ? `<div class="columbia-msg-footer"><span class="columbia-msg-usage">${escapeHtml(usage)}</span></div>` : ""}
@@ -6029,9 +6289,10 @@ function sameQuestionList(a, b) {
           <div class="columbia-msg-head"><span>Columbia</span>${statusLabel ? `<span class="columbia-msg-status ${escapeHtml(message.status || "done")}">${statusLabel}</span>` : ""}</div>
           ${workflowHtml}
           ${roundCardsHtml}
-          <div class="columbia-msg-content${streaming && parsedQuestions.content ? " is-streaming" : ""}">${contentHtml}</div>
+          <div class="columbia-msg-content${streaming && parsedApply.content ? " is-streaming" : ""}">${contentHtml}</div>
           ${permissionHtml}
           ${questionCardsHtml}
+          ${applyCardsHtml}
           ${followWorkingHtml}
           ${message.error ? `<div class="columbia-msg-error">${escapeHtml(message.error)}</div>` : ""}
           ${actions}
@@ -8060,6 +8321,17 @@ function sameQuestionList(a, b) {
         }
         return;
       }
+      const applyExampleBtn = event.target.closest("[data-example-apply]");
+      if (applyExampleBtn) {
+        const example = applyExampleBtn.closest("[data-columbia-example]");
+        const rawEl = example && example.querySelector("[data-example-raw]");
+        const msgId = applyExampleBtn.closest(".columbia-msg-assistant")?.dataset.messageId || "";
+        const rawText = rawEl ? String(rawEl.value || "") : "";
+        if (msgId && rawText) {
+          void applyExampleToEditor(msgId, applyExampleBtn, rawText);
+        }
+        return;
+      }
       const previewBtn = event.target.closest("[data-msg-image-preview]");
       if (previewBtn) {
         openImageLightbox(previewBtn.dataset.msgImagePreview, previewBtn.dataset.msgImageAlt || "图片预览");
@@ -8333,6 +8605,154 @@ function sameQuestionList(a, b) {
       });
     };
 
+    const resolveSnapshotForPath = async (requestedPath) => {
+      let snapshot = null;
+      try { snapshot = api.editor.getSnapshot(); } catch {}
+      if (!requestedPath) return snapshot;
+      if (snapshot && matchesDocPath(snapshot.path, requestedPath)) return snapshot;
+      if (!api.workspace || typeof api.workspace.openFile !== "function") return null;
+      let fullPath = "";
+      const openTabs = typeof api.workspace.getOpenTabs === "function" ? (api.workspace.getOpenTabs() || []) : [];
+      const tabMatch = openTabs.find((tab) => tab && tab.path && matchesDocPath(tab.path, requestedPath));
+      if (tabMatch) {
+        fullPath = tabMatch.path;
+      } else if (/^[a-zA-Z]:[\\/]|^\//.test(requestedPath)) {
+        fullPath = requestedPath;
+      } else {
+        const folders = typeof api.workspace.getFolders === "function" ? (api.workspace.getFolders() || []) : [];
+        if (folders.length === 1) {
+          const sep = folders[0].includes("\\") ? "\\" : "/";
+          fullPath = `${folders[0].replace(/[\\/]+$/, "")}${sep}${requestedPath.replace(/^[.\\/]+/, "").replace(/[\\/]+/g, sep)}`;
+        }
+      }
+      if (!fullPath) return null;
+      try {
+        await api.workspace.openFile(fullPath);
+      } catch {
+        return null;
+      }
+      for (let i = 0; i < 8; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        try { snapshot = api.editor.getSnapshot(); } catch {}
+        if (snapshot && matchesDocPath(snapshot.path, fullPath)) return snapshot;
+      }
+      return null;
+    };
+
+    const markApplyState = (message, applyIndex, nextState) => {
+      if (!message) return;
+      const next = { ...(message.applyStates || {}) };
+      if (nextState) next[String(applyIndex)] = nextState;
+      else delete next[String(applyIndex)];
+      message.applyStates = Object.keys(next).length ? next : undefined;
+      persistSessions();
+      queueRender();
+    };
+
+    const applyExampleToEditor = async (messageId, btnEl, rawText) => {
+      const session = activeSession();
+      if (!session) return;
+      const msgIdx = session.messages.findIndex((item) => item.id === messageId);
+      if (msgIdx < 0) return;
+      let priorUser = null;
+      for (let i = msgIdx - 1; i >= 0; i--) {
+        if (session.messages[i].role === "user") {
+          priorUser = session.messages[i];
+          break;
+        }
+      }
+      const priorContexts = priorUser && Array.isArray(priorUser.contexts) ? priorUser.contexts : [];
+      const uniqueSel = priorContexts.filter((c) => c && c.kind === "selection" && c.path);
+      const targetPath = uniqueSel.length === 1 ? uniqueSel[0].path : "";
+      const snapshot = await resolveSnapshotForPath(targetPath);
+      const resolved = resolveExampleApplyTarget(snapshot, priorContexts);
+      if (!resolved.ok) {
+        api.notify(resolved.reason);
+        return;
+      }
+      if (!api.editor || typeof api.editor.startReview !== "function") {
+        api.notify("当前宿主版本不支持编辑器内嵌审查");
+        return;
+      }
+      const diffHtml = renderDiff(resolved.expectedText, rawText, { startLine: resolved.startLine });
+      const res = api.editor.startReview({
+        docId: snapshot.docId,
+        from: resolved.from,
+        to: resolved.to,
+        expectedText: resolved.expectedText,
+        proposed: rawText,
+        label: "Columbia 改写建议",
+        diffHtml,
+        onDecision: (decision) => {
+          if (decision === "accepted" && btnEl && btnEl.isConnected) {
+            btnEl.classList.add("is-applied");
+            btnEl.textContent = "已应用";
+            btnEl.title = "已应用到编辑器";
+          }
+        },
+      });
+      if (!res || res.started === false) {
+        api.notify((res && res.reason) || "未能打开改写审查");
+      }
+    };
+
+    const applyRequestedChange = async (messageId, applyIndex) => {
+      const session = activeSession();
+      if (!session || activeRuns.has(session.id)) return;
+      const message = session.messages.find((item) => item.id === messageId);
+      if (!message) return;
+      const { requests } = extractColumbiaApplyRequests(message.content);
+      const req = requests[applyIndex];
+      if (!req) return;
+      if (message.applyStates && message.applyStates[String(applyIndex)] === "applied") return;
+      if (req.kind === "prompt") {
+        markApplyState(message, applyIndex, "applied");
+        const started = await handleSend(req.prompt);
+        if (!started && !disposed) {
+          markApplyState(message, applyIndex, "");
+        }
+        return;
+      }
+      const targetPath = req.path || req.edits.find((e) => e.path)?.path || "";
+      const distinctPaths = [...new Set(req.edits.map((e) => e.path || req.path || "").filter(Boolean))];
+      if (distinctPaths.length > 1) {
+        api.notify("该卡片包含多个文件，请分文件应用");
+        return;
+      }
+      const snapshot = await resolveSnapshotForPath(targetPath);
+      if (!snapshot) {
+        api.notify(targetPath ? `未能打开目标文件：${basenameOf(targetPath)}` : "请先打开目标 Markdown 文档");
+        return;
+      }
+      const span = computeCombinedEditSpan(snapshot.markdown, req.edits);
+      if (!span.ok) {
+        api.notify(span.reason);
+        return;
+      }
+      if (!api.editor || typeof api.editor.startReview !== "function") {
+        api.notify("当前宿主版本不支持编辑器内嵌审查");
+        return;
+      }
+      const diffHtml = renderDiff(span.expectedText, span.proposed, { startLine: span.startLine });
+      const res = api.editor.startReview({
+        docId: snapshot.docId,
+        from: span.from,
+        to: span.to,
+        expectedText: span.expectedText,
+        proposed: span.proposed,
+        label: req.summary || "Columbia 修改建议",
+        diffHtml,
+        onDecision: (decision) => {
+          if (decision === "accepted") {
+            markApplyState(message, applyIndex, "applied");
+          }
+        },
+      });
+      if (!res || res.started === false) {
+        api.notify((res && res.reason) || "未能打开改写审查");
+      }
+    };
+
     bindMessagesDelegation(api, root, {
       getActiveSession: activeSession,
       retryMessage,
@@ -8342,6 +8762,7 @@ function sameQuestionList(a, b) {
       hasQuestionAnswer,
       submitQuestions,
       respondPermission,
+      applyRequestedChange,
     });
     const refreshMessageTimes = () => {
       messagesEl.querySelectorAll("[data-message-time]").forEach((node) => {
