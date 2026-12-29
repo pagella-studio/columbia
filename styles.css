@@ -58,37 +58,62 @@
 .columbia button { cursor: pointer; }
 .columbia button:disabled { opacity: 0.32; cursor: default; }
 
-/* Top bar: brand, recent sessions, icon actions. */
+/* Top bar: auto-hidden overlay with recent sessions and icon actions. */
+.columbia-top-chrome {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  pointer-events: none;
+}
+.columbia-top-hotspot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  pointer-events: auto;
+}
 .columbia-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 4px 10px;
-  min-height: 44px;
-  padding: 5px 10px 5px 12px;
-  flex: none;
-  background: var(--col-panel);
+  min-height: 36px;
+  margin-inline: 10px;
+  padding: 2px 3px;
+  background: color-mix(in oklab, var(--col-bg) 90%, transparent);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--col-border);
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 10%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, -100%, 0);
+  transition: transform 180ms cubic-bezier(0.4, 0, 1, 1), opacity 140ms ease;
+}
+.columbia-top-chrome.is-visible .columbia-top,
+.columbia-top-chrome:focus-within .columbia-top,
+.columbia-top-chrome:has([aria-expanded="true"]) .columbia-top {
+  pointer-events: auto;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .columbia-top { transition: none; }
 }
 .columbia-brand { display: flex; align-items: center; gap: 7px; flex: none; }
 .columbia-logo {
   width: 24px; height: 24px; border-radius: var(--pagella-radius-sm, 7px); display: grid; place-items: center;
-  background: #ffffff; color: #111113; border: 1px solid var(--col-border);
+  background: transparent; color: var(--col-text); border: 0;
   overflow: hidden; flex: none;
 }
 .columbia-logo svg { width: 22px; height: 22px; display: block; }
 .columbia-brand strong { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
 .columbia-top-controls { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; min-width: 0; }
-.columbia-recent { display: inline-flex; align-items: center; height: 30px; gap: 2px; color: var(--col-muted); font-size: 11.5px; line-height: 1; min-width: 0; }
-.columbia-recent-trigger {
-  height: 30px; max-width: 190px; min-width: 0; display: inline-flex; align-items: center; gap: 4px;
-  padding: 0 5px 0 4px; border: 1px solid transparent; border-radius: var(--pagella-radius-sm, 7px); background: transparent;
-  color: var(--col-muted); font-size: 11.5px; cursor: pointer;
-}
-.columbia-recent-trigger:hover:not(:disabled), .columbia-recent-trigger[aria-expanded="true"] { background: var(--col-accent-soft); color: var(--col-text); }
-.columbia-recent-trigger:disabled { opacity: 0.45; cursor: default; }
-.columbia-recent-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.columbia-recent-trigger[aria-expanded="true"] { background: var(--col-accent-soft); color: var(--col-text); }
 .columbia-icon-btn {
   width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center;
   border: 0; border-radius: var(--pagella-radius-sm, 7px); background: transparent; color: var(--col-muted); line-height: 0;
@@ -103,8 +128,8 @@
 /* Empty state: restrained, no onboarding cards or suggestion buttons. */
 .columbia-welcome { max-width: 520px; margin: 12vh auto 0; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
 .columbia-welcome-badge {
-  width: 64px; height: 64px; border-radius: var(--pagella-radius-lg, 15px); display: grid; place-items: center;
-  background: #ffffff; color: #111113; border: 1px solid var(--col-border); overflow: hidden;
+  width: 64px; height: 64px; border-radius: var(--pagella-radius-lg, 14px); display: grid; place-items: center;
+  background: transparent; color: var(--col-text); border: 0; overflow: hidden;
 }
 .columbia-welcome-badge svg { width: 60px; height: 60px; display: block; }
 .columbia-welcome h2 { margin: 2px 0 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
@@ -463,7 +488,7 @@
 .columbia-scroll-bottom-btn:hover { color: var(--col-text); background: var(--col-accent-soft); border-color: color-mix(in srgb, var(--col-muted) 45%, var(--col-border)); }
 .columbia-scroll-bottom-btn:focus-visible { outline: 2px solid var(--col-accent); outline-offset: 2px; }
 .columbia-composer-box {
-  max-width: 880px; margin: 0 auto; border: 1px solid var(--col-border); border-radius: var(--pagella-radius-lg, 15px);
+  max-width: 880px; margin: 0 auto; border: 1px solid var(--col-border); border-radius: var(--pagella-radius-lg, 14px);
   background: var(--col-raised); transition: border-color 120ms, box-shadow 120ms;
 }
 .columbia-composer-box:focus-within { border-color: color-mix(in srgb, var(--col-muted) 65%, var(--col-border)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--col-muted) 16%, transparent); }
@@ -879,8 +904,6 @@
 .dark .columbia-diff-badge.plain { color: var(--col-muted); background: var(--col-panel); }
 @container (max-width: 680px) {
   .columbia-top { padding: 4px 8px; }
-  .columbia-recent-trigger { max-width: 112px; }
-  .columbia-recent > span { display: none; }
   .columbia-messages { padding: 12px 14px 10px; }
   .columbia-composer { padding: 4px 10px 10px; }
   .columbia-scroll-bottom-btn { right: 10px; }

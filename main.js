@@ -4788,19 +4788,20 @@ function sameQuestionList(a, b) {
     const root = document.createElement("div");
     root.className = "columbia";
     root.innerHTML = `
-      <div class="columbia-top">
-        <div class="columbia-brand"><span class="columbia-logo" aria-hidden="true">${ICON_COLUMBIA_LOGO}</span><strong>Columbia</strong></div>
-        <div class="columbia-top-controls">
-          <div class="columbia-recent"><span>近期</span><button type="button" class="columbia-recent-trigger" data-role="recent" aria-haspopup="listbox" aria-expanded="false" aria-label="近期会话"><span class="columbia-recent-value" data-dropdown-label>新会话</span><svg class="columbia-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></div>
-          <button type="button" class="columbia-icon-btn" data-action="rename-session" title="重命名" aria-label="重命名">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M10.8 2.7l2.5 2.5M3 13l.5-2.8 7.4-7.4a1.2 1.2 0 0 1 1.7 0l.6.6a1.2 1.2 0 0 1 0 1.7L5.8 12.5 3 13z"/></svg>
-          </button>
-          <button type="button" class="columbia-icon-btn" data-action="new-session" title="新会话" aria-label="新会话">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
-          </button>
-          <button type="button" class="columbia-icon-btn" data-action="settings" title="设置" aria-label="设置">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
-          </button>
+      <div class="columbia-top-chrome" data-role="top-chrome">
+        <div class="columbia-top-hotspot" aria-hidden="true"></div>
+        <div class="columbia-top">
+          <div class="columbia-top-controls">
+            <button type="button" class="columbia-icon-btn columbia-recent-trigger" data-role="recent" aria-haspopup="listbox" aria-expanded="false" title="近期会话" aria-label="近期会话">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.7"/><path d="M2.5 2.5v3.2h3.2"/><path d="M8 5.2V8l2 1.2"/></svg>
+            </button>
+            <button type="button" class="columbia-icon-btn" data-action="rename-session" title="重命名" aria-label="重命名">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M10.8 2.7l2.5 2.5M3 13l.5-2.8 7.4-7.4a1.2 1.2 0 0 1 1.7 0l.6.6a1.2 1.2 0 0 1 0 1.7L5.8 12.5 3 13z"/></svg>
+            </button>
+            <button type="button" class="columbia-icon-btn" data-action="new-session" title="新会话" aria-label="新会话">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+            </button>
+          </div>
         </div>
       </div>
       <section class="columbia-main">
@@ -4878,7 +4879,6 @@ function sameQuestionList(a, b) {
     const approvalTriggerLabel = approvalTrigger.querySelector("[data-dropdown-label]");
     const sandboxBtn = $('[data-role="sandbox"]');
   const recentTrigger = $('[data-role="recent"]');
-  const recentTriggerLabel = recentTrigger.querySelector("[data-dropdown-label]");
   const renameBtn = $('[data-action="rename-session"]');
     const messagesEl = $('[data-role="messages"]');
     const contextEl = $('[data-role="context"]');
@@ -4890,6 +4890,7 @@ function sameQuestionList(a, b) {
     const inputEl = $(".columbia-input");
     const contextUsageBtn = $('[data-role="context-usage"]');
     const scrollBottomBtn = $('[data-role="scroll-bottom"]');
+    const topChromeEl = $('[data-role="top-chrome"]');
     const sendBtn = $(".columbia-send-main");
 
   let settings = cloneDefaults();
@@ -4997,6 +4998,30 @@ function sameQuestionList(a, b) {
     const composerFiles = new Map();
     const acceptedExampleKeys = new Set();
     const cleanups = [];
+    if (topChromeEl) {
+      let topHideTimer = null;
+      const showTopChrome = () => {
+        if (topHideTimer !== null) {
+          getOwnerWin(root).clearTimeout(topHideTimer);
+          topHideTimer = null;
+        }
+        topChromeEl.classList.add("is-visible");
+      };
+      const scheduleHideTopChrome = () => {
+        if (topHideTimer !== null) getOwnerWin(root).clearTimeout(topHideTimer);
+        topHideTimer = getOwnerWin(root).setTimeout(() => {
+          topHideTimer = null;
+          topChromeEl.classList.remove("is-visible");
+        }, 300);
+      };
+      topChromeEl.addEventListener("pointerenter", showTopChrome);
+      topChromeEl.addEventListener("pointerleave", scheduleHideTopChrome);
+      cleanups.push(() => {
+        if (topHideTimer !== null) getOwnerWin(root).clearTimeout(topHideTimer);
+        topChromeEl.removeEventListener("pointerenter", showTopChrome);
+        topChromeEl.removeEventListener("pointerleave", scheduleHideTopChrome);
+      });
+    }
 
     const PROVIDER_OPTIONS = Object.entries(PROVIDERS).map(([value, info]) => ({ value, label: info.label }));
     const EFFORT_OPTIONS = [
@@ -6028,11 +6053,9 @@ function sameQuestionList(a, b) {
       renderModelPicker();
       if (provider === "antigravity") void loadModels(provider);
       const recent = recentSessions();
-      const recentLabel = session ? session.title : "暂无近期会话";
-      recentTriggerLabel.textContent = recentLabel;
-  recentTrigger.title = recentLabel;
-  recentTrigger.disabled = !recent.length;
-  renameBtn.disabled = !session;
+      recentTrigger.title = session ? `近期会话：${session.title}` : "暂无近期会话";
+      recentTrigger.disabled = !recent.length;
+      renameBtn.disabled = !session;
       updateComposerState();
     }
 

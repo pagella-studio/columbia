@@ -1,12 +1,22 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "新增消息区一键滚动到底部按钮；修复回答过程中自动滚动误关闭近期会话下拉框的问题，并配合宿主原生窗口激活修复独立窗口调用 Ask Columbia 的输入框聚焦。",
+  "releaseNotes": "顶部栏改为默认隐藏并精简为纯图标按钮，欢迎徽章图标颜色随当前主题变化。",
   "changelog": [
+    {
+      "version": "1.3.7",
+      "date": "2026-12-29",
+      "summary": "顶部栏自动隐藏、纯图标化与图标主题适配",
+      "items": [
+        { "tag": "ui", "text": "顶部栏移除图标、标题文字与设置按钮，改为默认隐藏、鼠标移至顶部边缘时显示" },
+        { "tag": "ui", "text": "「近期会话」改为纯图标按钮并在悬停提示中显示当前会话标题" },
+        { "tag": "ui", "text": "欢迎徽章图标颜色随当前主题变化" }
+      ]
+    },
     {
       "version": "1.3.6",
       "date": "2026-12-29",
