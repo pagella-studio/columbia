@@ -1702,7 +1702,6 @@ function sameQuestionList(a, b) {
         questions: Array.isArray(m.questions) ? m.questions.map(normalizeQuestionItem).filter(Boolean).slice(0, 6) : undefined,
         questionAnswers: normalizeQuestionAnswers(m.questionAnswers),
         questionRounds: normalizeQuestionRounds(m.questionRounds),
-        applyStates: normalizeApplyStates(m.applyStates),
         contexts: normalizeChatContexts(m.contexts),
         images: normalizeChatImages(m.images),
         files: normalizeChatFiles(m.files),
@@ -3441,7 +3440,6 @@ function sameQuestionList(a, b) {
     if (!nativeQuestions) {
       lines.push("- 当前宿主不支持原生 ask_question 弹窗。若需要向用户发起单选/多选提问（如 /grill-me 访谈或方案确认），请在回复末尾输出一个 fenced JSON 代码块（语言标记固定为 columbia-question），宿主会自动渲染为可点击的选项卡片。示例：\n```columbia-question\n{\"question\":\"问题标题\",\"multi\":false,\"options\":[\"(推荐) 选项一\",\"选项二\",\"选项三\"]}\n```\n每次访谈优先只问 1 个关键问题，推荐项放首位并加前缀 \"(推荐) \"；multi 为 true 时允许多选。不要声称“没有预设选项”或等待原生弹窗。");
     }
-    lines.push("- 若你在回复中提出了可直接落盘的修改，可在回复末尾附带一个 fenced JSON 代码块（语言标记固定为 columbia-apply），宿主会自动渲染为底部的「应用」确认卡片（用户也可以忽略卡片直接继续输入新需求）：\n  1) 精确替换（推荐用于明确的局改，可一次原子审查）：\n```columbia-apply\n{\"summary\":\"统一“前置标定”表述\",\"path\":\"可选，相对或绝对路径\",\"edits\":[{\"search\":\"原文中唯一匹配的片段\",\"replace\":\"替换后的文本\"}]}\n```\n  2) 授权继续执行（用于跨多处/整篇统一调整且无需先枚举全部替换）：\n```columbia-apply\n{\"summary\":\"统一更新 4.3_泄漏参数联合反演方法.md 中的相关表述\",\"path\":\"4.3_泄漏参数联合反演方法.md\",\"prompt\":\"按上述方案直接更新 4.3_泄漏参数联合反演方法.md 中的相关表述\"}\n```\n输出 columbia-apply 后，正文不要再重复“如需修改请告诉我”。");
 
     const page = rules.page || {};
     const fonts = rules.fonts || {};
@@ -4093,80 +4091,13 @@ function sameQuestionList(a, b) {
   const COLUMBIA_QUESTION_FENCE_RE = /```columbia-question[ \t]*\r?\n([\s\S]*?)```/g;
   const COLUMBIA_APPLY_FENCE_RE = /```columbia-apply[ \t]*\r?\n([\s\S]*?)```/g;
 
-  function normalizeApplyStates(raw) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-    const out = {};
-    for (const [key, value] of Object.entries(raw)) {
-      if (["applied", "rejected", "skipped"].includes(value)) out[String(key)] = value;
-    }
-    return Object.keys(out).length ? out : undefined;
-  }
-
-  function normalizeApplyRequest(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    const summary = String(raw.summary ?? raw.title ?? raw.label ?? "").trim().slice(0, 240);
-    const path = typeof raw.path === "string" && raw.path.trim()
-      ? raw.path.trim().slice(0, 400)
-      : (typeof raw.file === "string" && raw.file.trim() ? raw.file.trim().slice(0, 400) : "");
-    if (Array.isArray(raw.edits) && raw.edits.length > 0) {
-      const edits = [];
-      for (const item of raw.edits.slice(0, 30)) {
-        if (!item || typeof item !== "object") continue;
-        const search = typeof item.search === "string" ? item.search : (typeof item.oldText === "string" ? item.oldText : (typeof item.before === "string" ? item.before : ""));
-        const replace = typeof item.replace === "string" ? item.replace : (typeof item.newText === "string" ? item.newText : (typeof item.after === "string" ? item.after : null));
-        if (!search || replace === null) continue;
-        const editPath = typeof item.path === "string" && item.path.trim() ? item.path.trim().slice(0, 400) : (typeof item.file === "string" && item.file.trim() ? item.file.trim().slice(0, 400) : "");
-        edits.push({ ...(editPath ? { path: editPath } : {}), search, replace });
-      }
-      if (edits.length > 0) {
-        return {
-          kind: "edits",
-          summary: summary || `应用 ${edits.length} 处修改`,
-          ...(path ? { path } : {}),
-          edits,
-        };
-      }
-    }
-    const prompt = String(raw.prompt ?? raw.instruction ?? "").trim().slice(0, 2000);
-    if (prompt) {
-      const files = Array.isArray(raw.files)
-        ? raw.files.map((f) => String(f || "").trim()).filter(Boolean).slice(0, 12)
-        : [];
-      return {
-        kind: "prompt",
-        summary: summary || prompt.slice(0, 80),
-        ...(path ? { path } : {}),
-        ...(files.length ? { files } : {}),
-        prompt,
-      };
-    }
-    return null;
-  }
-
   function extractColumbiaApplyRequests(source) {
     const text = String(source || "");
     if (!text.includes("```columbia-apply")) {
       return { content: text, requests: [], pending: false };
     }
-    const requests = [];
-    let stripped = text.replace(COLUMBIA_APPLY_FENCE_RE, (full, body) => {
-      try {
-        const parsed = JSON.parse(body.trim());
-        const items = Array.isArray(parsed) ? parsed : [parsed];
-        let matched = 0;
-        for (const item of items) {
-          if (requests.length >= 6) break;
-          const normalized = normalizeApplyRequest(item);
-          if (normalized) {
-            requests.push(normalized);
-            matched += 1;
-          }
-        }
-        return matched > 0 ? "" : full;
-      } catch {
-        return full;
-      }
-    });
+    // Strip legacy columbia-apply fenced blocks from historical replies so raw JSON never shows.
+    let stripped = text.replace(COLUMBIA_APPLY_FENCE_RE, "");
     let pending = false;
     const lastOpen = stripped.lastIndexOf("```columbia-apply");
     if (lastOpen >= 0 && stripped.indexOf("```", lastOpen + 17) === -1) {
@@ -4175,7 +4106,7 @@ function sameQuestionList(a, b) {
     }
     return {
       content: stripped.replace(/\n{3,}/g, "\n\n").trim(),
-      requests,
+      requests: [],
       pending,
     };
   }
@@ -4216,6 +4147,48 @@ function sameQuestionList(a, b) {
     return { ok: true, from, to, expectedText: doc.slice(from, to) };
   }
 
+  function expandSpanToFullLines(markdown, from, to, rawProposed) {
+    const source = String(markdown ?? "");
+    const proposedRaw = String(rawProposed ?? "");
+    const lineStartIdx = source.lastIndexOf("\n", Math.max(0, from - 1));
+    const lineFrom = from === 0 ? 0 : (lineStartIdx >= 0 ? lineStartIdx + 1 : 0);
+    const endProbe = to > from ? to - 1 : to;
+    const lineEndIdx = source.indexOf("\n", endProbe);
+    let lineTo = lineEndIdx >= 0 ? lineEndIdx : source.length;
+    if (lineTo > lineFrom && source[lineTo - 1] === "\r") lineTo -= 1;
+
+    const prefix = source.slice(lineFrom, from);
+    const suffix = source.slice(to, lineTo);
+    const expectedText = source.slice(lineFrom, lineTo);
+
+    // Avoid duplicating untouched leading/trailing text when the user selected
+    // only part of a line (e.g. a heading title) and the model returned the
+    // complete line (which previously produced "### 4.3.2 ### 4.3.2 ...").
+    let keepPrefix = prefix;
+    let keepSuffix = suffix;
+    if (prefix) {
+      const trimmedPrefix = prefix.trimStart();
+      if (
+        proposedRaw.startsWith(prefix) ||
+        (trimmedPrefix && proposedRaw.trimStart().startsWith(trimmedPrefix))
+      ) {
+        keepPrefix = "";
+      }
+    }
+    if (suffix) {
+      const trimmedSuffix = suffix.trimEnd();
+      if (
+        proposedRaw.endsWith(suffix) ||
+        (trimmedSuffix && proposedRaw.trimEnd().endsWith(trimmedSuffix))
+      ) {
+        keepSuffix = "";
+      }
+    }
+    const proposed = keepPrefix + proposedRaw + keepSuffix;
+    const startLine = source.slice(0, lineFrom).split(/\r?\n/).length;
+    return { ok: true, from: lineFrom, to: lineTo, expectedText, proposed, startLine };
+  }
+
   function computeCombinedEditSpan(markdown, edits) {
     const doc = String(markdown ?? "");
     if (!Array.isArray(edits) || !edits.length) {
@@ -4235,16 +4208,14 @@ function sameQuestionList(a, b) {
     }
     const spanFrom = located[0].from;
     const spanTo = located.at(-1).to;
-    const expectedText = doc.slice(spanFrom, spanTo);
-    let proposed = "";
+    let innerProposed = "";
     let cursor = spanFrom;
     for (const item of located) {
-      proposed += doc.slice(cursor, item.from) + item.replace;
+      innerProposed += doc.slice(cursor, item.from) + item.replace;
       cursor = item.to;
     }
-    proposed += doc.slice(cursor, spanTo);
-    const startLine = doc.slice(0, spanFrom).split(/\r?\n/).length;
-    return { ok: true, from: spanFrom, to: spanTo, expectedText, proposed, startLine };
+    innerProposed += doc.slice(cursor, spanTo);
+    return expandSpanToFullLines(doc, spanFrom, spanTo, innerProposed);
   }
 
   function matchesDocPath(actualPath, requestedPath) {
@@ -4256,11 +4227,237 @@ function sameQuestionList(a, b) {
     return actual === req || actual.endsWith(`/${req}`) || basenameOf(actual) === basenameOf(req);
   }
 
-  function resolveExampleApplyTarget(snapshot, priorContexts) {
+  function extractLineHints(text) {
+    const hints = new Set();
+    const s = String(text || "");
+    for (const match of s.matchAll(/第\s*(\d{1,5})(?:\s*[-–~至到]\s*(\d{1,5}))?\s*行/g)) {
+      const start = Number(match[1]);
+      const end = match[2] ? Number(match[2]) : start;
+      if (Number.isInteger(start) && start >= 1 && start <= 50000) {
+        const cap = Math.min(start + 12, Math.max(start, end));
+        for (let ln = start; ln <= cap; ln++) hints.add(ln);
+      }
+    }
+    for (const match of s.matchAll(/\bline\s+(\d{1,5})(?:\s*[-–]\s*(\d{1,5}))?\b/gi)) {
+      const start = Number(match[1]);
+      const end = match[2] ? Number(match[2]) : start;
+      if (Number.isInteger(start) && start >= 1 && start <= 50000) {
+        const cap = Math.min(start + 12, Math.max(start, end));
+        for (let ln = start; ln <= cap; ln++) hints.add(ln);
+      }
+    }
+    return hints;
+  }
+
+  function splitMarkdownBlocksForMatch(markdown) {
+    const source = String(markdown ?? "");
+    const blocks = [];
+    let offset = 0;
+    let lineNo = 1;
+    let inFrontMatter = /^---\r?\n/.test(source);
+    let fence = "";
+    let cur = null;
+
+    const flush = () => {
+      if (!cur) return;
+      let end = cur.to;
+      while (end > cur.from && (source[end - 1] === "\r" || source[end - 1] === "\n")) end -= 1;
+      if (end > cur.from) {
+        const text = source.slice(cur.from, end);
+        if (text.trim()) {
+          blocks.push({
+            from: cur.from,
+            to: end,
+            startLine: cur.startLine,
+            endLine: cur.endLine,
+            text,
+            isHeading: /^ {0,3}#{1,6}\s+/.test(text),
+          });
+        }
+      }
+      cur = null;
+    };
+
+    const rawLines = source.split(/(\r?\n)/);
+    for (let i = 0; i < rawLines.length; i += 2) {
+      const line = rawLines[i];
+      const eol = rawLines[i + 1] || "";
+      const lineStart = offset;
+      const lineEnd = offset + line.length;
+      const trimmed = line.trim();
+
+      if (inFrontMatter) {
+        if (lineNo > 1 && /^(---|\.\.\.)$/.test(trimmed)) inFrontMatter = false;
+        offset = lineEnd + eol.length;
+        lineNo += 1;
+        continue;
+      }
+      const delim = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+      if (fence) {
+        if (delim && delim.startsWith(fence) && line.slice(line.indexOf(delim) + delim.length).trim() === "") fence = "";
+        offset = lineEnd + eol.length;
+        lineNo += 1;
+        continue;
+      }
+      if (delim) {
+        flush();
+        fence = delim;
+        offset = lineEnd + eol.length;
+        lineNo += 1;
+        continue;
+      }
+      if (!trimmed) {
+        flush();
+      } else if (/^ {0,3}#{1,6}\s+/.test(line)) {
+        flush();
+        blocks.push({
+          from: lineStart,
+          to: lineEnd,
+          startLine: lineNo,
+          endLine: lineNo,
+          text: line,
+          isHeading: true,
+        });
+      } else {
+        if (!cur) cur = { from: lineStart, to: lineEnd, startLine: lineNo, endLine: lineNo };
+        else {
+          cur.to = lineEnd;
+          cur.endLine = lineNo;
+        }
+      }
+      offset = lineEnd + eol.length;
+      lineNo += 1;
+    }
+    flush();
+    return blocks;
+  }
+
+  function normalizeForMatch(text) {
+    return String(text || "")
+      .toLowerCase()
+      .replace(/^ {0,3}#{1,6}\s+/gm, "")
+      .replace(/\*\*|__|[*`]/g, "")
+      .replace(/[\s\u3000]+/g, "");
+  }
+
+  function buildCharBigrams(text) {
+    const s = normalizeForMatch(text);
+    const out = new Set();
+    if (s.length < 2) {
+      if (s) out.add(s);
+      return out;
+    }
+    for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2));
+    return out;
+  }
+
+  function extractMatchAnchors(text) {
+    const out = new Set();
+    const s = String(text || "");
+    for (const m of s.matchAll(/\$\$?([^$]+?)\$\$?/g)) {
+      const inner = m[1].replace(/\s+/g, "").toLowerCase();
+      if (inner.length >= 2) out.add(`math:${inner}`);
+    }
+    for (const m of s.matchAll(/\b\d+(?:\.\d+)+\b/g)) out.add(`num:${m[0]}`);
+    for (const m of s.matchAll(/(?:图|表|式|节)\s*[\d（(][\d.\-—–]*/g)) out.add(`ref:${m[0].replace(/\s+/g, "")}`);
+    for (const m of s.matchAll(/[a-zA-Z_][a-zA-Z0-9_]{2,}/g)) out.add(`id:${m[0].toLowerCase()}`);
+    return out;
+  }
+
+  function scoreBlockMatch(candidateText, exampleText, candidateMeta, exampleIsHeading, hintLines) {
+    const candBi = buildCharBigrams(candidateText);
+    const exBi = buildCharBigrams(exampleText);
+    let biShared = 0;
+    for (const g of exBi) if (candBi.has(g)) biShared += 1;
+    const dice = (candBi.size + exBi.size) > 0 ? (2 * biShared) / (candBi.size + exBi.size) : 0;
+
+    const exAnchors = extractMatchAnchors(exampleText);
+    const candAnchors = extractMatchAnchors(candidateText);
+    let anchorScore = 0;
+    if (exAnchors.size > 0 && candAnchors.size > 0) {
+      let aShared = 0;
+      for (const a of exAnchors) if (candAnchors.has(a)) aShared += 1;
+      anchorScore = aShared / exAnchors.size;
+    }
+
+    let score = exAnchors.size > 0 ? (0.58 * dice + 0.42 * anchorScore) : dice;
+    if (exampleIsHeading && candidateMeta.isHeading) {
+      const exNum = String(exampleText || "").trim().match(/^#{1,6}\s+(\d+(?:\.\d+)*)/)?.[1];
+      const candNum = String(candidateText || "").trim().match(/^#{1,6}\s+(\d+(?:\.\d+)*)/)?.[1];
+      if (exNum && candNum && exNum === candNum) score += 0.35;
+      else score += 0.1;
+    } else if (exampleIsHeading !== candidateMeta.isHeading) {
+      score *= 0.65;
+    }
+    if (hintLines && hintLines.size > 0) {
+      for (let ln = candidateMeta.startLine; ln <= candidateMeta.endLine; ln++) {
+        if (hintLines.has(ln)) {
+          score += 0.22;
+          break;
+        }
+      }
+    }
+    return Math.min(1, score);
+  }
+
+  function autoLocateExampleTarget(markdown, exampleText, hintText = "") {
+    const doc = String(markdown ?? "");
+    const example = String(exampleText ?? "").trim();
+    if (!doc.trim() || !example) {
+      return { ok: false, reason: "未能定位目标位置，请先在编辑器中选中要替换的原文" };
+    }
+    const exact = findTextRangeInDoc(doc, example);
+    if (exact.ok) {
+      return expandSpanToFullLines(doc, exact.from, exact.to, exampleText);
+    }
+    const blocks = splitMarkdownBlocksForMatch(doc);
+    if (!blocks.length) {
+      return { ok: false, reason: "当前文档为空，无法定位替换位置" };
+    }
+    const exampleParagraphs = example.split(/\r?\n\s*\r?\n/).filter((p) => p.trim()).length;
+    const windowSize = Math.max(1, Math.min(blocks.length, exampleParagraphs));
+    const exampleIsHeading = windowSize === 1 && /^ {0,3}#{1,6}\s+/.test(example);
+    const hintLines = extractLineHints(hintText);
+    const scored = [];
+    for (let i = 0; i <= blocks.length - windowSize; i++) {
+      const first = blocks[i];
+      const last = blocks[i + windowSize - 1];
+      const text = doc.slice(first.from, last.to);
+      const score = scoreBlockMatch(
+        text,
+        example,
+        {
+          startLine: first.startLine,
+          endLine: last.endLine,
+          isHeading: windowSize === 1 && first.isHeading,
+        },
+        exampleIsHeading,
+        hintLines
+      );
+      scored.push({ from: first.from, to: last.to, startLine: first.startLine, endLine: last.endLine, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    const best = scored[0];
+    const second = scored[1];
+    const minScore = 0.42;
+    const minMargin = 0.08;
+    if (best && best.score >= minScore && (!second || best.score - second.score >= minMargin)) {
+      return expandSpanToFullLines(doc, best.from, best.to, exampleText);
+    }
+    return { ok: false, reason: "未能唯一定位目标段落，请先在编辑器中选中要替换的原文再点击「应用」" };
+  }
+
+  function resolveExampleApplyTarget(snapshot, priorContexts, proposedText, hintText = "") {
     if (!snapshot || typeof snapshot.markdown !== "string") {
       return { ok: false, reason: "请先打开要应用的 Markdown 文档" };
     }
     const doc = snapshot.markdown;
+    const hasProposed = typeof proposedText === "string";
+    const finalize = (from, to, expectedText) => {
+      if (hasProposed) return expandSpanToFullLines(doc, from, to, proposedText);
+      const startLine = doc.slice(0, from).split(/\r?\n/).length;
+      return { ok: true, from, to, expectedText, startLine };
+    };
     const selections = (Array.isArray(priorContexts) ? priorContexts : []).filter((item) => {
       if (!item || item.kind !== "selection" || !item.text) return false;
       if (item.docId && snapshot.docId && item.docId === snapshot.docId) return true;
@@ -4272,49 +4469,22 @@ function sameQuestionList(a, b) {
       const from = Number(ctx.from);
       const to = Number(ctx.to);
       if (Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from && to <= doc.length && doc.slice(from, to) === ctx.text) {
-        const startLine = doc.slice(0, from).split(/\r?\n/).length;
-        return { ok: true, from, to, expectedText: ctx.text, startLine };
+        return finalize(from, to, ctx.text);
       }
       const located = findTextRangeInDoc(doc, ctx.text);
       if (located.ok) {
-        const startLine = doc.slice(0, located.from).split(/\r?\n/).length;
-        return { ok: true, from: located.from, to: located.to, expectedText: located.expectedText, startLine };
+        return finalize(located.from, located.to, located.expectedText);
       }
     }
     const sel = snapshot.selection;
     if (sel && Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.to > sel.from && sel.to <= doc.length) {
       const expectedText = doc.slice(sel.from, sel.to);
-      const startLine = doc.slice(0, sel.from).split(/\r?\n/).length;
-      return { ok: true, from: sel.from, to: sel.to, expectedText, startLine };
+      return finalize(sel.from, sel.to, expectedText);
+    }
+    if (hasProposed && proposedText.trim()) {
+      return autoLocateExampleTarget(doc, proposedText, hintText);
     }
     return { ok: false, reason: "请先在编辑器中选中要替换的原文，再点击「应用」" };
-  }
-
-  function renderApplyCardsHtml(messageId, requests, opts = {}) {
-    if (!Array.isArray(requests) || !requests.length) return "";
-    const isLatest = Boolean(opts.isLatest);
-    const busy = Boolean(opts.busy);
-    const states = opts.states && typeof opts.states === "object" ? opts.states : {};
-    const cards = requests.map((req, idx) => {
-      const state = states[String(idx)] || "";
-      const isApplied = state === "applied";
-      const isStale = !isLatest && !isApplied;
-      const disabled = busy || isApplied || (isStale && req.kind === "prompt");
-      const metaParts = [];
-      if (req.path) metaParts.push(basenameOf(req.path));
-      else if (req.files && req.files.length) metaParts.push(req.files.map((f) => basenameOf(f)).join("、"));
-      if (req.kind === "edits") metaParts.push(`${req.edits.length} 处替换`);
-      const subtitle = metaParts.join(" · ") || (req.kind === "prompt" ? "发送指令直接修改目标文件" : "在编辑器中预览差异并应用");
-      const btnLabel = isApplied ? "已应用" : (isStale && req.kind === "prompt" ? "已跳过" : "应用");
-      return `<div class="columbia-apply-card${isApplied ? " is-applied" : ""}${isStale ? " is-stale" : ""}" data-apply-card="${escapeHtml(messageId)}:${idx}">
-        <div class="columbia-apply-meta">
-          <div class="columbia-apply-title">${escapeHtml(req.summary)}</div>
-          <div class="columbia-apply-desc">${escapeHtml(subtitle)}</div>
-        </div>
-        <button type="button" class="columbia-apply-btn${isApplied ? " is-applied" : ""}" data-apply-action="trigger" data-message-id="${escapeHtml(messageId)}" data-apply-index="${idx}"${disabled ? " disabled" : ""}>${btnLabel}</button>
-      </div>`;
-    }).join("");
-    return `<div class="columbia-apply-cards">${cards}</div>`;
   }
 
   function normalizeQuestionItem(raw) {
@@ -4461,14 +4631,6 @@ function sameQuestionList(a, b) {
       app.submitQuestions && app.submitQuestions(input.dataset.messageId);
     });
     messagesNode.addEventListener("click", (event) => {
-      const applyBtn = event.target.closest("[data-apply-action]");
-      if (applyBtn && applyBtn.dataset.applyAction === "trigger") {
-        app.applyRequestedChange && app.applyRequestedChange(
-          applyBtn.dataset.messageId,
-          Number(applyBtn.dataset.applyIndex),
-        );
-        return;
-      }
       const permBtn = event.target.closest("[data-perm-action]");
       if (permBtn) {
         const msgId = permBtn.dataset.messageId;
@@ -4699,6 +4861,8 @@ function sameQuestionList(a, b) {
     let sendRevision = 0;
     let checkpointBusy = false;
     let rewindInFlight = false;
+    let pendingComposerFocus = null;
+    let focusRetryRaf = null;
     let stickToBottom = true;
     let lastMessagesScrollTop = 0;
     let programmaticMessagesScroll = false;
@@ -4726,6 +4890,7 @@ function sameQuestionList(a, b) {
     const composerContexts = new Map();
     const composerImages = new Map();
     const composerFiles = new Map();
+    const acceptedExampleKeys = new Set();
     const cleanups = [];
 
     const PROVIDER_OPTIONS = Object.entries(PROVIDERS).map(([value, info]) => ({ value, label: info.label }));
@@ -5247,33 +5412,77 @@ function sameQuestionList(a, b) {
       syncComposerEmpty();
     }
 
-    function scheduleComposerFocus(options = {}) {
+    const isComposerFocusable = () => {
+      if (disposed || !ready || !inputEl.isConnected) return false;
+      const dockHostNode = inputEl.closest?.("[data-dock-host]");
+      if (dockHostNode && (dockHostNode.inert || dockHostNode.classList?.contains("dock-host-inactive"))) return false;
+      if (inputEl.closest?.("[inert], [data-dock-inactive-parking]")) return false;
+      return true;
+    };
+
+    const clearPendingComposerFocus = () => {
+      pendingComposerFocus = null;
+      if (focusRetryRaf != null) {
+        const ownerWin = getOwnerWin(inputEl);
+        try { ownerWin.cancelAnimationFrame?.(focusRetryRaf); } catch {}
+        focusRetryRaf = null;
+      }
+    };
+
+    const flushPendingComposerFocus = () => {
+      if (!pendingComposerFocus || disposed) return false;
+      if (Date.now() > pendingComposerFocus.deadline) {
+        clearPendingComposerFocus();
+        return false;
+      }
+      if (!isComposerFocusable()) return false;
       const ownerWin = getOwnerWin(inputEl);
       const ownerDoc = getOwnerDoc(inputEl);
-      const focusWindow = Boolean(options && options.focusWindow);
-      const focusNow = () => {
-        if (disposed || !ready) return false;
-        if (focusWindow && ownerWin !== window) {
-          try { ownerWin.focus?.(); } catch {}
+      if (pendingComposerFocus.focusWindow && ownerWin !== window) {
+        try { ownerWin.focus?.(); } catch {}
+      }
+      if (ownerDoc.activeElement !== inputEl) {
+        inputEl.focus({ preventScroll: true });
+      }
+      const sel = ownerWin.getSelection?.();
+      if (!sel?.rangeCount || !inputEl.contains(sel.anchorNode)) {
+        placeCaretAtEnd(inputEl);
+      }
+      if (ownerDoc.activeElement === inputEl) {
+        clearPendingComposerFocus();
+        return true;
+      }
+      return false;
+    };
+
+    const scheduleComposerFocusRetry = () => {
+      if (!pendingComposerFocus || disposed || focusRetryRaf != null) return;
+      const ownerWin = getOwnerWin(inputEl);
+      const step = () => {
+        focusRetryRaf = null;
+        if (!pendingComposerFocus || disposed) return;
+        if (flushPendingComposerFocus()) return;
+        if (Date.now() <= pendingComposerFocus.deadline) {
+          scheduleComposerFocusRetry();
+        } else {
+          clearPendingComposerFocus();
         }
-        if (ownerDoc.activeElement !== inputEl) {
-          inputEl.focus({ preventScroll: true });
-        }
-        const sel = ownerWin.getSelection();
-        if (!sel?.rangeCount || !inputEl.contains(sel.anchorNode)) {
-          placeCaretAtEnd(inputEl);
-        }
-        return ownerDoc.activeElement === inputEl;
       };
-      ownerWin.setTimeout(() => {
-        if (disposed || !ready) return;
-        const focused = focusNow();
-        if (!focused) {
-          const retry = () => { focusNow(); };
-          if (typeof ownerWin.requestAnimationFrame === "function") ownerWin.requestAnimationFrame(retry);
-          else ownerWin.setTimeout(retry, 16);
-        }
-      }, 0);
+      if (typeof ownerWin.requestAnimationFrame === "function") {
+        focusRetryRaf = ownerWin.requestAnimationFrame(step);
+      } else {
+        ownerWin.setTimeout(step, 16);
+      }
+    };
+
+    function scheduleComposerFocus(options = {}) {
+      pendingComposerFocus = {
+        focusWindow: Boolean(options && options.focusWindow),
+        deadline: Date.now() + 800,
+      };
+      if (!flushPendingComposerFocus()) {
+        scheduleComposerFocusRetry();
+      }
     }
 
     function addContext(attachment) {
@@ -6106,6 +6315,14 @@ function sameQuestionList(a, b) {
         if (!appliedExamplesByMessage.has(id)) appliedExamplesByMessage.set(id, new Set());
         appliedExamplesByMessage.get(id).add(btn.dataset.exampleApply);
       }
+      for (const key of acceptedExampleKeys) {
+        const sep = key.lastIndexOf(":");
+        if (sep <= 0) continue;
+        const msgId = key.slice(0, sep);
+        const exIdx = key.slice(sep + 1);
+        if (!appliedExamplesByMessage.has(msgId)) appliedExamplesByMessage.set(msgId, new Set());
+        appliedExamplesByMessage.get(msgId).add(exIdx);
+      }
       const workflowChoices = new Map();
       for (const block of messagesEl.querySelectorAll("[data-workflow-choice]")) {
         const id = block.closest(".columbia-msg-assistant")?.dataset.messageId;
@@ -6196,13 +6413,6 @@ function sameQuestionList(a, b) {
             appliedExamples: appliedExamplesByMessage.get(message.id),
           })
           : (message.status === "running" || parsedQuestions.pending || parsedApply.pending ? thinkingMarkup(activeWorkingLabel || "Columbia 正在处理…") : "");
-        const applyCardsHtml = (!streaming && message.status !== "running" && parsedApply.requests.length > 0)
-          ? renderApplyCardsHtml(message.id, parsedApply.requests, {
-            isLatest: message === session.messages.at(-1),
-            busy: Boolean(activeRuns.has(session.id)),
-            states: message.applyStates || null,
-          })
-          : "";
         const roundCardsHtml = rounds.map((round, rIdx) =>
           renderQuestionCardsHtml(`${message.id}-r${rIdx}`, round.questions || [], false, null, round.answers || [])
         ).join("");
@@ -6300,7 +6510,6 @@ function sameQuestionList(a, b) {
             ${tlHtml}
             ${permissionHtml}
             ${pendingNativeCardsHtml}
-            ${applyCardsHtml}
             ${message.error ? `<div class="columbia-msg-error">${escapeHtml(message.error)}</div>` : ""}
             ${actions}
             ${usage ? `<div class="columbia-msg-footer"><span class="columbia-msg-usage">${escapeHtml(usage)}</span></div>` : ""}
@@ -6313,7 +6522,6 @@ function sameQuestionList(a, b) {
           <div class="columbia-msg-content${streaming && parsedApply.content ? " is-streaming" : ""}">${contentHtml}</div>
           ${permissionHtml}
           ${questionCardsHtml}
-          ${applyCardsHtml}
           ${followWorkingHtml}
           ${message.error ? `<div class="columbia-msg-error">${escapeHtml(message.error)}</div>` : ""}
           ${actions}
@@ -8661,16 +8869,6 @@ function sameQuestionList(a, b) {
       return null;
     };
 
-    const markApplyState = (message, applyIndex, nextState) => {
-      if (!message) return;
-      const next = { ...(message.applyStates || {}) };
-      if (nextState) next[String(applyIndex)] = nextState;
-      else delete next[String(applyIndex)];
-      message.applyStates = Object.keys(next).length ? next : undefined;
-      persistSessions();
-      queueRender();
-    };
-
     const applyExampleToEditor = async (messageId, btnEl, rawText) => {
       const session = activeSession();
       if (!session) return;
@@ -8687,7 +8885,10 @@ function sameQuestionList(a, b) {
       const uniqueSel = priorContexts.filter((c) => c && c.kind === "selection" && c.path);
       const targetPath = uniqueSel.length === 1 ? uniqueSel[0].path : "";
       const snapshot = await resolveSnapshotForPath(targetPath);
-      const resolved = resolveExampleApplyTarget(snapshot, priorContexts);
+      const exampleIdx = String(btnEl?.dataset?.exampleApply ?? "");
+      const assistantMsg = session.messages[msgIdx];
+      const hintText = assistantMsg ? String(assistantMsg.content || "") : "";
+      const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText);
       if (!resolved.ok) {
         api.notify(resolved.reason);
         return;
@@ -8696,77 +8897,26 @@ function sameQuestionList(a, b) {
         api.notify("当前宿主版本不支持编辑器内嵌审查");
         return;
       }
-      const diffHtml = renderDiff(resolved.expectedText, rawText, { startLine: resolved.startLine });
+      const nextProposed = typeof resolved.proposed === "string" ? resolved.proposed : rawText;
+      const diffHtml = renderDiff(resolved.expectedText, nextProposed, { startLine: resolved.startLine });
       const res = api.editor.startReview({
         docId: snapshot.docId,
         from: resolved.from,
         to: resolved.to,
         expectedText: resolved.expectedText,
-        proposed: rawText,
-        label: "Columbia 改写建议",
+        proposed: nextProposed,
+        label: "Columbia",
         diffHtml,
-        onDecision: (decision) => {
-          if (decision === "accepted" && btnEl && btnEl.isConnected) {
-            btnEl.classList.add("is-applied");
-            btnEl.textContent = "已应用";
-            btnEl.title = "已应用到编辑器";
-          }
-        },
-      });
-      if (!res || res.started === false) {
-        api.notify((res && res.reason) || "未能打开改写审查");
-      }
-    };
-
-    const applyRequestedChange = async (messageId, applyIndex) => {
-      const session = activeSession();
-      if (!session || activeRuns.has(session.id)) return;
-      const message = session.messages.find((item) => item.id === messageId);
-      if (!message) return;
-      const { requests } = extractColumbiaApplyRequests(message.content);
-      const req = requests[applyIndex];
-      if (!req) return;
-      if (message.applyStates && message.applyStates[String(applyIndex)] === "applied") return;
-      if (req.kind === "prompt") {
-        markApplyState(message, applyIndex, "applied");
-        const started = await handleSend(req.prompt);
-        if (!started && !disposed) {
-          markApplyState(message, applyIndex, "");
-        }
-        return;
-      }
-      const targetPath = req.path || req.edits.find((e) => e.path)?.path || "";
-      const distinctPaths = [...new Set(req.edits.map((e) => e.path || req.path || "").filter(Boolean))];
-      if (distinctPaths.length > 1) {
-        api.notify("该卡片包含多个文件，请分文件应用");
-        return;
-      }
-      const snapshot = await resolveSnapshotForPath(targetPath);
-      if (!snapshot) {
-        api.notify(targetPath ? `未能打开目标文件：${basenameOf(targetPath)}` : "请先打开目标 Markdown 文档");
-        return;
-      }
-      const span = computeCombinedEditSpan(snapshot.markdown, req.edits);
-      if (!span.ok) {
-        api.notify(span.reason);
-        return;
-      }
-      if (!api.editor || typeof api.editor.startReview !== "function") {
-        api.notify("当前宿主版本不支持编辑器内嵌审查");
-        return;
-      }
-      const diffHtml = renderDiff(span.expectedText, span.proposed, { startLine: span.startLine });
-      const res = api.editor.startReview({
-        docId: snapshot.docId,
-        from: span.from,
-        to: span.to,
-        expectedText: span.expectedText,
-        proposed: span.proposed,
-        label: req.summary || "Columbia 修改建议",
-        diffHtml,
-        onDecision: (decision) => {
-          if (decision === "accepted") {
-            markApplyState(message, applyIndex, "applied");
+        onDecision: (accepted) => {
+          if (accepted === true) {
+            if (exampleIdx) acceptedExampleKeys.add(`${messageId}:${exampleIdx}`);
+            if (btnEl && btnEl.isConnected) {
+              btnEl.classList.add("is-applied");
+              btnEl.textContent = "已应用";
+              btnEl.title = "已应用到编辑器";
+            } else {
+              queueRender();
+            }
           }
         },
       });
@@ -8784,7 +8934,6 @@ function sameQuestionList(a, b) {
       hasQuestionAnswer,
       submitQuestions,
       respondPermission,
-      applyRequestedChange,
     });
     const refreshMessageTimes = () => {
       messagesEl.querySelectorAll("[data-message-time]").forEach((node) => {
@@ -8812,6 +8961,9 @@ function sameQuestionList(a, b) {
     bindEvent("doc:open", queueRender);
     bindEvent("doc:save", queueRender);
     const onDocPointerDown = (event) => {
+      if (pendingComposerFocus && !composerBox.contains(event.target)) {
+        clearPendingComposerFocus();
+      }
       if (!modelMenu.hidden && !modelPicker.contains(event.target)) closeModelMenu();
     };
     const onDocKeyDown = (event) => {
@@ -8841,10 +8993,14 @@ function sameQuestionList(a, b) {
       if (!modelMenu.hidden) closeModelMenu();
       syncModelMenuListeners();
       syncDocListeners();
+      if (pendingComposerFocus) {
+        if (!flushPendingComposerFocus()) scheduleComposerFocusRetry();
+      }
     };
     syncDocListeners();
     if (dockHost) dockHost.addEventListener("md-dock-reparent", onDockReparent);
     cleanups.push(() => {
+      clearPendingComposerFocus();
       closeFloatingDropdown();
       unbindDocListeners();
       if (dockHost) dockHost.removeEventListener("md-dock-reparent", onDockReparent);
@@ -8876,7 +9032,10 @@ function sameQuestionList(a, b) {
         renderAll();
         const queuedContexts = pendingChatContexts.splice(0);
         for (const attachment of queuedContexts) addContext(attachment);
-        if (queuedContexts.length) scheduleComposerFocus();
+        if (queuedContexts.length || pendingFocusAfterMount) {
+          pendingFocusAfterMount = false;
+          scheduleComposerFocus({ focusWindow: true });
+        }
       } catch (error) {
         if (!disposed) {
           messagesEl.innerHTML = `<div class="columbia-msg-error">Columbia 初始化失败：${escapeHtml(errorMessage(error))}</div>`;
@@ -8933,8 +9092,10 @@ function sameQuestionList(a, b) {
   }
 
   let unloaded = false;
+  let pendingFocusAfterMount = false;
   exports.activate = function (api) {
     unloaded = false;
+    pendingFocusAfterMount = false;
     hostMathRenderer = api && api.ui && typeof api.ui.renderMath === "function"
       ? (expr, displayMode) => api.ui.renderMath(expr, Boolean(displayMode))
       : null;
@@ -8983,10 +9144,12 @@ function sameQuestionList(a, b) {
       const payload = { ...attachment, scope: scopeOf(context) };
       if (app && typeof app.addContext === "function") app.addContext(payload);
       else pendingChatContexts.push(payload);
+      pendingFocusAfterMount = true;
       api.ui.openWorkspaceTab("assistant");
-      setTimeout(() => {
-        if (!unloaded) app?.focusComposer?.();
-      }, 0);
+      if (!unloaded && app?.focusComposer) {
+        pendingFocusAfterMount = false;
+        app.focusComposer();
+      }
     }
     function addPathToChat(node) {
       if (!node || !node.path) return;
@@ -9008,10 +9171,12 @@ function sameQuestionList(a, b) {
       };
       if (app && typeof app.addContext === "function") app.addContext(payload);
       else pendingChatContexts.push(payload);
+      pendingFocusAfterMount = true;
       api.ui.openWorkspaceTab("assistant");
-      setTimeout(() => {
-        if (!unloaded) app?.focusComposer?.();
-      }, 0);
+      if (!unloaded && app?.focusComposer) {
+        pendingFocusAfterMount = false;
+        app.focusComposer();
+      }
     }
     api.registerEditorCommand({
       id: "add-to-chat",

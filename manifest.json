@@ -1,12 +1,24 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "新增示例块「应用」按钮与 columbia-apply 确认卡片；优化工作链运行中展开/结束后自动收起，并修复思考流式打字机、Ask Columbia 焦点与回答自动滚动。",
+  "releaseNotes": "示例改写块支持纯本地自动定位目标段落并统一审查标题为 Columbia，移除底部 columbia-apply 卡片；修复局部选区前缀重复拼接、onDecision 布尔回调与后台停靠区 Ask Columbia 焦点失效问题。",
   "changelog": [
+    {
+      "version": "1.3.4",
+      "date": "2026-12-29",
+      "summary": "示例块自动定位、精简应用入口与焦点/审查修复",
+      "items": [
+        { "tag": "feat", "text": "示例改写块点击「应用」时支持自动定位目标段落（基于 bigram 相似度、公式/编号锚点与回复中的行号提示，低置信度或多处近似时提示手动选中）" },
+        { "tag": "ui", "text": "移除回复底部的 columbia-apply 确认卡片，仅保留示例改写块右上角的「应用」按钮；历史会话中的旧块自动隐藏；内嵌审查标题统一为 Columbia" },
+        { "tag": "fix", "text": "修复局部选中标题等行内片段后点击「应用」导致整行前缀重复拼接及预览与提交范围不一致的问题，改为按整行范围对齐并自动去重前缀/后缀" },
+        { "tag": "fix", "text": "修复 api.editor.startReview 的 onDecision 回调未按真实布尔签名判断导致接受修改后未切换为「已应用」的问题，并跨重渲染保留状态" },
+        { "tag": "fix", "text": "修复 Columbia 标签处于后台 inert 停靠区或首次打开时调用 Ask Columbia 焦点未能转入输入框的问题" }
+      ]
+    },
     {
       "version": "1.3.3",
       "date": "2026-12-29",

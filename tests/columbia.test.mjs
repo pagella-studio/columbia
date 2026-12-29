@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, extractColumbiaApplyRequests, normalizeApplyStates, findTextRangeInDoc, computeCombinedEditSpan, resolveExampleApplyTarget, renderApplyCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml, findAutoApproveAcpPermissionOption, findAutoRejectAcpPermissionOutcome };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, extractColumbiaApplyRequests, findTextRangeInDoc, expandSpanToFullLines, extractLineHints, splitMarkdownBlocksForMatch, autoLocateExampleTarget, computeCombinedEditSpan, resolveExampleApplyTarget, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml, findAutoApproveAcpPermissionOption, findAutoRejectAcpPermissionOutcome };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -1401,40 +1401,22 @@ test("example blocks render Apply button and preserve applied state", () => {
   assert.doesNotMatch(streamHtml, /data-example-apply/);
 });
 
-test("extractColumbiaApplyRequests parses edits and prompt blocks and handles streaming", () => {
+test("extractColumbiaApplyRequests strips legacy columbia-apply blocks silently", () => {
   const raw = [
     "建议如下：",
     "```columbia-apply",
-    JSON.stringify({
-      summary: "替换第 7 行表述",
-      path: "4.3_泄漏参数联合反演方法.md",
-      edits: [{ search: "反演前先前置标定", replace: "反演前先标定" }],
-    }),
-    "```",
-    "```columbia-apply",
-    JSON.stringify({
-      summary: "统一更新相关表述",
-      path: "4.3_泄漏参数联合反演方法.md",
-      prompt: "按上述方案统一更新 4.3_泄漏参数联合反演方法.md 中的相关表述",
-    }),
+    JSON.stringify({ summary: "旧卡片", path: "a.md", edits: [{ search: "x", replace: "y" }] }),
     "```",
   ].join("\n");
   const parsed = plugin.extractColumbiaApplyRequests(raw);
   assert.equal(parsed.content, "建议如下：");
   assert.equal(parsed.pending, false);
-  assert.equal(parsed.requests.length, 2);
-  assert.equal(parsed.requests[0].kind, "edits");
-  assert.equal(parsed.requests[0].edits[0].search, "反演前先前置标定");
-  assert.equal(parsed.requests[1].kind, "prompt");
+  assert.equal(parsed.requests.length, 0);
 
   const streaming = plugin.extractColumbiaApplyRequests("说明\n```columbia-apply\n{\"summary\":\"unclosed");
   assert.equal(streaming.content, "说明");
   assert.equal(streaming.pending, true);
   assert.equal(streaming.requests.length, 0);
-
-  const invalid = plugin.extractColumbiaApplyRequests("前文\n```columbia-apply\n{not json}\n```");
-  assert.equal(invalid.requests.length, 0);
-  assert.match(invalid.content, /\{not json\}/);
 });
 
 test("findTextRangeInDoc and computeCombinedEditSpan match accurately and reject conflicts", () => {
@@ -1465,7 +1447,7 @@ test("findTextRangeInDoc and computeCombinedEditSpan match accurately and reject
   assert.equal(overlap.ok, false);
 });
 
-test("resolveExampleApplyTarget, renderApplyCardsHtml, and applyStates persistence work cleanly", () => {
+test("resolveExampleApplyTarget handles context, shifted offsets, selection, and fallback", () => {
   const doc = "前缀\n需要改写的原文\n后缀";
   const from = doc.indexOf("需要改写的原文");
   const to = from + "需要改写的原文".length;
@@ -1496,25 +1478,7 @@ test("resolveExampleApplyTarget, renderApplyCardsHtml, and applyStates persisten
 
   const none = plugin.resolveExampleApplyTarget(snapshot, []);
   assert.equal(none.ok, false);
-
-  const requests = [
-    { kind: "edits", summary: "局部替换", path: "C:/w/a.md", edits: [{ search: "x", replace: "y" }] },
-    { kind: "prompt", summary: "整篇同步", path: "C:/w/a.md", prompt: "执行同步" },
-  ];
-  const latestHtml = plugin.renderApplyCardsHtml("m1", requests, { isLatest: true, states: { "0": "applied" } });
-  assert.match(latestHtml, /data-apply-index="0" disabled>已应用<\/button>/);
-  assert.match(latestHtml, /data-apply-index="1">应用<\/button>/);
-
-  const staleHtml = plugin.renderApplyCardsHtml("m1", requests, { isLatest: false });
-  assert.match(staleHtml, /data-apply-index="0">应用<\/button>/);
-  assert.match(staleHtml, /data-apply-index="1" disabled>已跳过<\/button>/);
-
-  const [restored] = plugin.normalizeSessions([{
-    id: "s1",
-    provider: "antigravity",
-    messages: [{ id: "m1", role: "assistant", content: "ok", applyStates: { "0": "applied", "1": "invalid" } }],
-  }]);
-  assert.deepEqual(restored.messages[0].applyStates, { "0": "applied" });
+  assert.doesNotMatch(src, /renderApplyCardsHtml|columbia-apply-card/);
 });
 
 test("streaming auto-scroll disables smooth scrolling lag and tracks stickToBottom intent", () => {
@@ -1524,4 +1488,107 @@ test("streaming auto-scroll disables smooth scrolling lag and tracks stickToBott
   assert.doesNotMatch(msgRule[0], /scroll-behavior:\s*smooth/);
   assert.match(src, /const scrollStreamToBottom = \(force = false\) =>/);
   assert.match(src, /\.columbia-workflow-body\.is-streaming,\s*\.columbia-thought-body\.is-streaming/);
+});
+
+test("Apply expands partial selections to full lines, deduplicates prefixes, and honors boolean onDecision", () => {
+  const headingDoc = "前文\n### 4.3.2 参数搜索边界与初值筛选\n正文";
+  const partial = "参数搜索边界与初值筛选";
+  const from = headingDoc.indexOf(partial);
+  const to = from + partial.length;
+
+  // User selected only the heading title, model returned the full heading line.
+  const deduped = plugin.resolveExampleApplyTarget(
+    { docId: "d1", path: "C:/w/a.md", markdown: headingDoc, selection: { from, to } },
+    [],
+    "### 4.3.2 参数搜索边界与初值筛选（修订）"
+  );
+  assert.equal(deduped.ok, true);
+  assert.equal(deduped.expectedText, "### 4.3.2 参数搜索边界与初值筛选");
+  assert.equal(deduped.proposed, "### 4.3.2 参数搜索边界与初值筛选（修订）");
+  assert.equal(deduped.startLine, 2);
+
+  // Normal inline replacement keeps untouched prefix/suffix in both diff and commit.
+  const inlineDoc = "前文\n反演前先利用前置标定确定系数。\n后文";
+  const word = "前置标定";
+  const wf = inlineDoc.indexOf(word);
+  const wt = wf + word.length;
+  const kept = plugin.resolveExampleApplyTarget(
+    { docId: "d1", path: "C:/w/a.md", markdown: inlineDoc, selection: { from: wf, to: wt } },
+    [],
+    "标定"
+  );
+  assert.equal(kept.ok, true);
+  assert.equal(kept.expectedText, "反演前先利用前置标定确定系数。");
+  assert.equal(kept.proposed, "反演前先利用标定确定系数。");
+
+  // computeCombinedEditSpan also expands to full lines so Diff matches committed line.
+  const combined = plugin.computeCombinedEditSpan("L1\n前缀 foo 中间 bar 后缀\nL3", [
+    { search: "foo", replace: "FOO" },
+    { search: "bar", replace: "BAR" },
+  ]);
+  assert.equal(combined.ok, true);
+  assert.equal(combined.expectedText, "前缀 foo 中间 bar 后缀");
+  assert.equal(combined.proposed, "前缀 FOO 中间 BAR 后缀");
+
+  // Host editorReview.ts calls onDecision(accepted: boolean), never "accepted".
+  assert.doesNotMatch(src, /decision === "accepted"/);
+  assert.match(src, /onDecision:\s*\(accepted\)\s*=>\s*\{\s*if \(accepted === true\)/);
+});
+
+test("Ask Columbia focus waits for dock reparent / inert release and cancels on outside pointerdown", () => {
+  assert.match(src, /dockHostNode\.inert\s*\|\|\s*dockHostNode\.classList\?\.contains\("dock-host-inactive"\)/);
+  assert.match(src, /const onDockReparent = \(\) => \{[\s\S]*?flushPendingComposerFocus\(\)/);
+  assert.match(src, /if \(pendingComposerFocus && !composerBox\.contains\(event\.target\)\)/);
+  assert.match(src, /pendingFocusAfterMount = false;\s*scheduleComposerFocus\(\{ focusWindow: true \}\)/);
+});
+
+test("autoLocateExampleTarget matches paraphrased prose via formula/heading anchors and line hints", () => {
+  const doc = [
+    "---",
+    "title: test",
+    "---",
+    "",
+    "### 4.3.1 前置说明",
+    "",
+    "本文首先给出测试数据的预处理流程，用于剔除仪表噪声并对齐采样时刻。",
+    "",
+    "### 4.3.2 参数搜索边界与初值筛选",
+    "",
+    "联合反演依托宽物理边界与多深度试算构造高质量三维初始种群，兼顾全域寻优能力与收敛效率。三项待估参数须满足井筒几何约束 $0 \\le H_l < H_p$、$0 < H_m \\le H_p$ 与 $d_h > 0$。将液面高度与漏点深度按搜索上下界线性映射，等效漏点直径经对数变换后线性映射至单位立方体 $\\boldsymbol{u} \\in [0, 1]^3$：",
+    "",
+    "```md",
+    "### 4.3.2 示例代码块不应被匹配",
+    "```",
+  ].join("\n");
+
+  const paraphrased = "差分进化求解前，需先设定待估参数的约束边界、完成归一化处理，并筛选出初始候选解构成初始种群。受井筒几何条件限制，三项参数须满足 $0 \\le H_l < H_p$、$0 < H_m \\le H_p$ 及 $d_h > 0$。由于三者量纲与相对变化跨度不同，计算中将液面高度和等效漏点深度按搜索上下界线性归一化，将相对变化跨度较大的等效漏点直径先取对数再线性归一化，统一映射到无量纲空间 $\\boldsymbol{u} \\in [0, 1]^3$：";
+
+  const hit = plugin.resolveExampleApplyTarget(
+    { docId: "d1", path: "C:/w/4.3.md", markdown: doc, selection: { from: 0, to: 0 } },
+    [],
+    paraphrased
+  );
+  assert.equal(hit.ok, true);
+  assert.equal(hit.startLine, 11);
+  assert.match(hit.expectedText, /^联合反演依托宽物理边界/);
+  assert.equal(hit.proposed, paraphrased);
+
+  // Heading match skips fenced code block with the same number.
+  const headingHit = plugin.autoLocateExampleTarget(doc, "### 4.3.2 参数边界与初值筛选");
+  assert.equal(headingHit.ok, true);
+  assert.equal(headingHit.startLine, 9);
+  assert.equal(headingHit.expectedText, "### 4.3.2 参数搜索边界与初值筛选");
+
+  // Low-confidence unrelated text refuses to guess.
+  const miss = plugin.autoLocateExampleTarget(doc, "这是一段完全无关的新增结论文本。");
+  assert.equal(miss.ok, false);
+
+  // Duplicate identical paragraphs fail safely when no line hint distinguishes them.
+  const dupDoc = "第一段相同的描述文本。\n\n第一段相同的描述文本。";
+  assert.equal(plugin.autoLocateExampleTarget(dupDoc, "第一段相同的描述文本（改写）。").ok, false);
+
+  // Line hint breaks the tie cleanly.
+  const hinted = plugin.autoLocateExampleTarget(dupDoc, "第一段相同的描述文本（改写）。", "请修改第 3 行表述：");
+  assert.equal(hinted.ok, true);
+  assert.equal(hinted.startLine, 3);
 });
