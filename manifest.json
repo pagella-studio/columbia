@@ -1,12 +1,22 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "调整 Antigravity auto 沙箱命令权限与 DeepSeek Harness ACP 模式/审批策略，移除时间流重复的提问确认行并修复思考块自动折叠。",
+  "releaseNotes": "对接 Pagella 统一状态色 Token 与最新开关/卡片样式，修复深色模式下复选框与危险按钮对比度。",
   "changelog": [
+    {
+      "version": "1.3.2",
+      "date": "2026-12-29",
+      "summary": "主题 Token 对接与深色模式对比度修复",
+      "items": [
+        { "tag": "ui", "text": "对接 Pagella 统一语义状态 Token（--pagella-ok / --pagella-danger 及其浅底），回退色值对齐默认中性配色" },
+        { "tag": "ui", "text": "对齐设置开关尺寸（34×18）与设置分组卡片样式" },
+        { "tag": "ui", "text": "修复深色模式下任务复选框选中态与危险按钮的前景对比度问题" }
+      ]
+    },
     {
       "version": "1.3.1",
       "date": "2026-12-29",
