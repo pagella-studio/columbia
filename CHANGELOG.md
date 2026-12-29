@@ -15,6 +15,7 @@
 
 ### 修复
 
+- 修复回答过程中页面自动滚动断开需手动拉到底的问题：移除消息容器 `scroll-behavior: smooth`、引入 `stickToBottom` 意图状态避免高度突增误判，并在思考流式更新与重渲染时同步滚动外层消息列表及 `.columbia-thought-body.is-streaming`。
 - 修复思考过程流式打字机直接渲染完整文本、重渲染时传空 `activeThoughtDisplay` 及未按当前思考块追踪导致多段思考串内容的问题。
 - 在 Markdown 编辑区、`mord` 预览或文件树调用 Ask Columbia 后，自动将焦点（及独立窗口前台）切至输入框并置于末尾，在标签切换未完成时自动延后一帧重试。
 

@@ -1516,3 +1516,12 @@ test("resolveExampleApplyTarget, renderApplyCardsHtml, and applyStates persisten
   }]);
   assert.deepEqual(restored.messages[0].applyStates, { "0": "applied" });
 });
+
+test("streaming auto-scroll disables smooth scrolling lag and tracks stickToBottom intent", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const msgRule = css.match(/\.columbia-messages\s*\{[^}]*\}/);
+  assert.ok(msgRule, ".columbia-messages rule should exist");
+  assert.doesNotMatch(msgRule[0], /scroll-behavior:\s*smooth/);
+  assert.match(src, /const scrollStreamToBottom = \(force = false\) =>/);
+  assert.match(src, /\.columbia-workflow-body\.is-streaming,\s*\.columbia-thought-body\.is-streaming/);
+});

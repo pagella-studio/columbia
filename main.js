@@ -4699,6 +4699,28 @@ function sameQuestionList(a, b) {
     let sendRevision = 0;
     let checkpointBusy = false;
     let rewindInFlight = false;
+    let stickToBottom = true;
+    let lastMessagesScrollTop = 0;
+    let programmaticMessagesScroll = false;
+    const scrollStreamToBottom = (force = false) => {
+      if (force) stickToBottom = true;
+      if (!stickToBottom) return;
+      programmaticMessagesScroll = true;
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      lastMessagesScrollTop = messagesEl.scrollTop;
+      programmaticMessagesScroll = false;
+    };
+    messagesEl.addEventListener("wheel", (event) => {
+      if (event.deltaY < 0) stickToBottom = false;
+    }, { passive: true });
+    messagesEl.addEventListener("scroll", () => {
+      if (programmaticMessagesScroll) return;
+      const top = messagesEl.scrollTop;
+      const distance = messagesEl.scrollHeight - top - messagesEl.clientHeight;
+      if (distance <= 48) stickToBottom = true;
+      else if (top < lastMessagesScrollTop) stickToBottom = false;
+      lastMessagesScrollTop = top;
+    }, { passive: true });
     const modelCache = {};
     let acpCommands = [];
     const composerContexts = new Map();
@@ -5370,7 +5392,6 @@ function sameQuestionList(a, b) {
         if (hasTimeline) queueRender();
         return;
       }
-      const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 100;
       contentEl.classList.add("is-streaming");
       const allKnownQuestions = [
         ...(Array.isArray(typewriter.message.questionRounds) ? typewriter.message.questionRounds.flatMap((r) => r.questions || []) : []),
@@ -5397,7 +5418,7 @@ function sameQuestionList(a, b) {
           contentEl.appendChild(caret);
         }
       }
-      if (nearBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+      scrollStreamToBottom();
     }
 
     function startTypewriter(typewriter) {
@@ -5557,6 +5578,7 @@ function sameQuestionList(a, b) {
       const rawText = tw.displayed;
       node.innerHTML = rawText ? `${renderMarkdown(rawText, { streaming: true })}<span class="columbia-stream-caret" aria-hidden="true"></span>` : "";
       if (nearBottom) node.scrollTop = node.scrollHeight;
+      scrollStreamToBottom();
     }
 
     function thoughtTypewriterTick(tw) {
@@ -6070,7 +6092,6 @@ function sameQuestionList(a, b) {
     function renderMessages() {
       const session = activeSession();
       if (!session) { messagesEl.innerHTML = ""; return; }
-      const wasNearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 100;
       const rawExamplesByMessage = new Map();
       for (const example of messagesEl.querySelectorAll('[data-columbia-example][data-mode="raw"]')) {
         const id = example.closest(".columbia-msg-assistant")?.dataset.messageId;
@@ -6301,9 +6322,9 @@ function sameQuestionList(a, b) {
       }).join("");
       renderingMessages = false;
       syncWorkflowElapsedTimer();
-      if (wasNearBottom || session.messages.some((message) => message.status === "running")) {
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-        for (const body of messagesEl.querySelectorAll(".columbia-workflow-body.is-streaming")) {
+      if (stickToBottom) {
+        scrollStreamToBottom();
+        for (const body of messagesEl.querySelectorAll(".columbia-workflow-body.is-streaming, .columbia-thought-body.is-streaming")) {
           body.scrollTop = body.scrollHeight;
         }
       }
@@ -7114,6 +7135,7 @@ function sameQuestionList(a, b) {
 
     async function handleSend(retry = null, retryContexts = null, retryFiles = null, retryImages = null) {
       if (!ready || disposed || checkpointBusy || rewindInFlight) return;
+      stickToBottom = true;
       let session = ensureSession();
       const rawValue = retry != null ? retry : getComposerText().trim();
       let attachedContexts = retry != null ? normalizeChatContexts(retryContexts) : normalizeChatContexts(currentComposerContexts(session));
