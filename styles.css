@@ -1343,7 +1343,7 @@
 .columbia-restore summary { cursor:pointer; padding-block:4px; }
 .columbia-restore .columbia-inline-buttons { flex-wrap:wrap; }
 
-/* AGY Desktop-inspired borderless chronological linear timeline */
+/* Chronological inline linear timeline */
 .columbia-tl-stream {
   display: flex;
   flex-direction: column;

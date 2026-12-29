@@ -2308,13 +2308,13 @@ function sameQuestionList(a, b) {
     }
     if (active > 0 && lastActiveLabel) return { label: lastActiveLabel, errors, active };
     const parts = [
-      reads && `读取 ${reads} 个文件`,
-      searches && `搜索 ${searches} 次`,
-      edits && `编辑 ${edits} 个文件`,
-      cmds && `运行 ${cmds} 条命令`,
+      reads && `已读取 ${reads} 个文件`,
+      searches && `已搜索 ${searches} 次`,
+      edits && `已编辑 ${edits} 个文件`,
+      cmds && `已运行 ${cmds} 条命令`,
       other && `${other} 项操作`,
     ].filter(Boolean);
-    const label = parts.length ? `已${parts.join(" · ")}` : `${items.length} 项操作`;
+    const label = parts.length ? parts.join(" · ") : `${items.length} 项操作`;
     return { label, errors, active };
   }
 
