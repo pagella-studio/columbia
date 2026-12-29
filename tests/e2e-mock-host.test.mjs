@@ -484,10 +484,12 @@ async function flushMicrotasks(turns = 12) {
   }
 }
 
-function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = null, acp = null, continuation = null }) {
+function mountColumbiaWithMockHost(options) {
+  const { docMarkdown, selection, storedSessions = null, acp = null } = options;
   const { doc, win, flushRaf, timers } = createFakeHostEnv();
   const storage = new Map();
   if (storedSessions) storage.set("sessions", storedSessions);
+  const continuation = options.continuation ?? null;
   for (const [key, value] of Object.entries(continuation?.storage || {})) storage.set(key, value);
   const folder = () => continuation?.folder || "C:/ws";
   const path = () => continuation?.path || folder() + "/4.3.md";
