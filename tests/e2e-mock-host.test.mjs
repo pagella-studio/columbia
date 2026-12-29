@@ -484,10 +484,15 @@ async function flushMicrotasks(turns = 12) {
   }
 }
 
-function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = null }) {
+function mountColumbiaWithMockHost(options) {
+  const { docMarkdown, selection, storedSessions = null, acp = null } = options;
   const { doc, win, flushRaf, timers } = createFakeHostEnv();
   const storage = new Map();
   if (storedSessions) storage.set("sessions", storedSessions);
+  const continuation = options.continuation ?? null;
+  for (const [key, value] of Object.entries(continuation?.storage || {})) storage.set(key, value);
+  const folder = () => continuation?.folder || "C:/ws";
+  const path = () => continuation?.path || folder() + "/4.3.md";
   const events = new Map();
   const editorCommands = new Map();
   const reviews = [];
@@ -506,11 +511,12 @@ function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = nu
     storage: {
       get: async (k) => (storage.has(k) ? structuredClone(storage.get(k)) : null),
       set: async (k, v) => { storage.set(k, structuredClone(v)); return true; },
+      delete: async (k) => storage.delete(k),
     },
     notify: (msg) => notices.push(String(msg)),
     getRules: () => ({ name: "默认母版" }),
     getSettings: () => ({}),
-    getActiveDoc: () => ({ path: "C:/ws/4.3.md", name: "4.3.md" }),
+    getActiveDoc: () => ({ path: path(), name: "4.3.md" }),
     on: (name, fn) => {
       if (!events.has(name)) events.set(name, []);
       events.get(name).push(fn);
@@ -523,23 +529,41 @@ function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = nu
     onUnload: () => {},
     ui: {
       openWorkspaceTab: () => {},
+      openModal: (modal) => {
+        const host = doc.createElement("div");
+        const close = modal.render(host, () => {});
+        continuation?.modals?.push(modal.title);
+        host.querySelector('[data-confirm="cancel"]')?.onclick();
+        close?.();
+      },
       renderMath: null,
     },
     workspace: {
-      getFolders: () => ["C:/ws"],
-      getOpenTabs: () => [{ id: "d1", path: "C:/ws/4.3.md", name: "4.3.md" }],
+      getFolders: () => [folder()],
+      getOpenTabs: () => [{ id: "d1", path: path(), name: "4.3.md", savedContent: continuation?.savedContent }],
       openFile: async () => true,
-      snapshotMarkdown: async () => ({ files: {}, skippedCount: 0 }),
+      readFile: async (file) => continuation?.files?.[file],
+      saveActiveDoc: async () => {
+        continuation.saves = (continuation.saves || 0) + 1;
+        continuation.files[path()] = currentDoc;
+        continuation.dirty = false;
+      },
+      snapshotMarkdown: async (root) => {
+        if (!continuation) return { files: {}, skippedCount: 0 };
+        continuation.snapshots.push(root);
+        return continuation.snapshotMarkdown ? continuation.snapshotMarkdown(root) :
+          { files: { ...continuation.files }, skippedCount: 0 };
+      },
     },
     editor: {
       getSnapshot: () => ({
         docId: "d1",
-        path: "C:/ws/4.3.md",
+        path: path(),
         name: "4.3.md",
         markdown: currentDoc,
         selection: currentSelection,
         cursorLine: currentDoc.slice(0, currentSelection.from || 0).split(/\r?\n/).length,
-        dirty: false,
+        dirty: Boolean(continuation?.dirty),
         isVirtual: false,
       }),
       startReview: (req) => {
@@ -552,7 +576,7 @@ function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = nu
       applyRangeEdit: () => ({ ok: true }),
     },
     process: {
-      spawn: () => { throw new Error("not used in mock test"); },
+      spawn: (opts) => { if (acp) return acp.spawn(opts); throw new Error("not used in mock test"); },
       agentCatalog: async () => [],
     },
   };
@@ -614,6 +638,7 @@ function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = nu
     editorCommands,
     reviews,
     notices,
+    getStored: (key) => structuredClone(storage.get(key)),
     acceptReview,
     getDoc: () => currentDoc,
     setSelection: (sel) => { currentSelection = sel; },
@@ -680,6 +705,243 @@ test("E2E mock host: Ask Columbia cancels pending focus on outside pointerdown",
   } finally {
     env.dispose();
   }
+});
+
+function continuationBackend() {
+  const requests = [];
+  const spawns = [];
+  let output;
+  const emit = (payload) => output({ type: "stdout", line: JSON.stringify({ jsonrpc: "2.0", ...payload }) });
+  return {
+    requests, spawns,
+    async spawn(opts) {
+      spawns.push({ cwd: opts.cwd, args: opts.args });
+      output = opts.onEvent;
+      return {
+        writeLine: async (line) => {
+          const req = JSON.parse(line);
+          requests.push(req);
+          if (req.method === "session/prompt" || !req.method) return;
+          const result = req.method === "session/resume" ? { sessionId: req.params.sessionId } :
+            req.method === "session/new" ? { sessionId: "new-thread" } : {};
+          queueMicrotask(() => emit({ id: req.id, result }));
+        },
+        kill: async () => true,
+      };
+    },
+    completeEdit(file) {
+      emit({ method: "session/update", params: { update: {
+        sessionUpdate: "tool_call_update", toolCallId: "edit-" + file, name: "edit",
+        kind: "edit", status: "completed", locations: [{ path: file }], rawInput: { path: file },
+      } } });
+    },
+    finish() {
+      const prompt = requests.findLast(req => req.method === "session/prompt");
+      assert.ok(prompt, "expected inline ACP prompt");
+      emit({ id: prompt.id, result: { stopReason: "end_turn" } });
+    },
+  };
+}
+
+const continuationScope = JSON.stringify(["c:/ws", "c:/ws"]);
+const continuationPath = "C:/ws/4.3.md";
+const continuationKey = "checkpoint:v2:s:u";
+function continuationFixture({
+  folder = "C:/ws", checkpoint = "empty", previousChanges = null, initial = "middle",
+  dirty = false, savedContent, snapshotMarkdown, binding, olderQuestion = false,
+} = {}) {
+  const acp = continuationBackend();
+  const workspace = {
+    folder, path: folder + "/4.3.md", files: { [folder + "/4.3.md"]: initial },
+    snapshots: [], modals: [], dirty, savedContent, snapshotMarkdown,
+    storage: previousChanges ? { [continuationKey]: {
+      version: 2, scope: continuationScope, root: "C:/ws", sessionId: "s", messageId: "u", changes: previousChanges,
+    } } : {},
+  };
+  const storedSessions = [{
+    id: "s", title: "Old session", provider: "antigravity", scope: continuationScope,
+    boundCwd: "C:/ws", conversationId: "thread-A", binding,
+    messages: [
+      { id: "u", role: "user", content: "work on document", scope: continuationScope, checkpoint },
+      { id: "a", role: "assistant", content: "", status: "done", questions: [
+        { question: "Continue?", options: ["Yes", "No"], multi: false },
+      ] },
+      ...(olderQuestion ? [{ id: "next-user", role: "user", content: "new turn", scope: continuationScope, checkpoint: "empty" },
+        { id: "next-assistant", role: "assistant", content: "another reply", status: "done" }] : []),
+    ],
+  }];
+  const env = mountColumbiaWithMockHost({ docMarkdown: dirty ? "unsaved text" : initial, storedSessions, acp, continuation: workspace });
+  return { acp, workspace, env };
+}
+
+async function submitContinuation(env) {
+  env.mountUi();
+  await flushMicrotasks(30);
+  env.flushRaf(3);
+  const option = env.container.querySelector('[data-q-action="toggle-option"]');
+  assert.ok(option, "expected interactive native question");
+  option.dispatchEvent({ type: "click", bubbles: true });
+  const submit = env.container.querySelector('[data-q-action="submit"]');
+  assert.ok(submit);
+  submit.dispatchEvent({ type: "click", bubbles: true });
+  await flushMicrotasks(100);
+  env.flushRaf(3);
+}
+
+test("E2E mock host: native question cannot resume in a different workspace and retains draft", async () => {
+  const { acp, workspace, env } = continuationFixture({ folder: "C:/other" });
+  try {
+    await submitContinuation(env);
+    assert.equal(acp.spawns.filter(spawn => spawn.args.includes("acp")).length, 0);
+    assert.deepEqual(workspace.snapshots, []);
+    assert.ok(env.notices.some(notice => notice.includes("原工作区")));
+    assert.ok(env.container.querySelector('[data-q-action="submit"]'));
+    assert.ok(env.container.querySelector('[data-q-action="toggle-option"].is-selected'));
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: native question retains same turn and merges earlier and later checkpoints", async () => {
+  const previousChanges = [{ path: continuationPath, before: "original", after: "middle" }];
+  const { acp, workspace, env } = continuationFixture({ checkpoint: "ready", previousChanges });
+  try {
+    await submitContinuation(env);
+    assert.equal(acp.spawns.find(spawn => spawn.args.includes("acp"))?.cwd, "C:/ws");
+    assert.equal(acp.requests.find(req => req.method === "session/resume")?.params.sessionId, "thread-A");
+    assert.equal(acp.requests.find(req => req.method === "session/prompt")?.params.prompt[0].text, "Continue?：Yes");
+    assert.deepEqual(workspace.snapshots, ["C:/ws"]);
+    assert.equal(env.getStored("sessions")[0].messages[0].checkpoint, "unavailable");
+    workspace.files[continuationPath] = "after continuation";
+    workspace.files["C:/ws/new.md"] = "new content";
+    acp.completeEdit(continuationPath);
+    acp.completeEdit("C:/ws/new.md");
+    acp.finish();
+    await flushMicrotasks(100);
+    env.flushRaf(3);
+    const messages = env.getStored("sessions")[0].messages;
+    assert.equal(messages.length, 2, "no separate user or assistant bubble");
+    assert.equal(messages[0].checkpoint, "ready");
+    assert.equal(messages[1].questionRounds.length, 1);
+    assert.deepEqual(env.getStored(continuationKey).changes, [
+      { path: continuationPath, before: "original", after: "after continuation" },
+      { path: "C:/ws/new.md", before: null, after: "new content" },
+    ]);
+    assert.deepEqual(workspace.snapshots, ["C:/ws", "C:/ws"]);
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: manual edits between native question phases block unsafe rewind merge", async () => {
+  const previousChanges = [{ path: continuationPath, before: "original", after: "middle" }];
+  const { acp, workspace, env } = continuationFixture({ checkpoint: "ready", previousChanges, initial: "manual change" });
+  try {
+    await submitContinuation(env);
+    workspace.files[continuationPath] = "after continuation";
+    acp.completeEdit(continuationPath);
+    acp.finish();
+    await flushMicrotasks(100);
+    assert.equal(env.getStored("sessions")[0].messages[0].checkpoint, "unavailable");
+    assert.deepEqual(env.getStored(continuationKey).changes, previousChanges);
+    assert.ok(env.notices.some(notice => notice.includes("无法安全合并检查点")));
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: an earlier file edited outside ACP invalidates the cumulative checkpoint", async () => {
+  const previousChanges = [{ path: continuationPath, before: "original", after: "middle" }];
+  const { acp, workspace, env } = continuationFixture({ checkpoint: "ready", previousChanges, initial: "manual change" });
+  try {
+    await submitContinuation(env);
+    const newPath = "C:/ws/new.md";
+    workspace.files[newPath] = "new content";
+    acp.completeEdit(newPath);
+    acp.finish();
+    await flushMicrotasks(100);
+    assert.equal(env.getStored("sessions")[0].messages[0].checkpoint, "unavailable");
+    assert.deepEqual(env.getStored(continuationKey).changes, previousChanges);
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: native question refuses dirty document whose disk contents changed", async () => {
+  const { acp, workspace, env } = continuationFixture({ initial: "external edit", dirty: true, savedContent: "last saved" });
+  try {
+    await submitContinuation(env);
+    assert.equal(acp.spawns.filter(spawn => spawn.args.includes("acp")).length, 0);
+    assert.deepEqual(workspace.snapshots, []);
+    assert.equal(workspace.saves, undefined);
+    assert.ok(env.notices.some(notice => notice.includes("核对并保存")));
+    assert.ok(env.container.querySelector('[data-q-action="submit"]'));
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: cancelling incomplete checkpoint prompt preserves question", async () => {
+  const { acp, workspace, env } = continuationFixture({
+    snapshotMarkdown: async () => ({ files: {}, skippedCount: 1 }),
+  });
+  try {
+    await submitContinuation(env);
+    assert.equal(acp.spawns.filter(spawn => spawn.args.includes("acp")).length, 0);
+    assert.deepEqual(workspace.modals, ["文件检查点不可用"]);
+    assert.ok(env.container.querySelector('[data-q-action="submit"]'));
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: safely saves dirty document before native question checkpoint", async () => {
+  const { acp, workspace, env } = continuationFixture({ initial: "last saved", dirty: true, savedContent: "last saved" });
+  try {
+    await submitContinuation(env);
+    assert.equal(workspace.saves, 1);
+    assert.equal(workspace.files[continuationPath], "unsaved text");
+    assert.equal(env.getStored("sessions")[0].messages[0].checkpoint, "unavailable");
+    workspace.files[continuationPath] = "assistant edit";
+    acp.completeEdit(continuationPath);
+    acp.finish();
+    await flushMicrotasks(100);
+    assert.equal(env.getStored("sessions")[0].messages[0].checkpoint, "ready");
+    assert.deepEqual(env.getStored(continuationKey).changes, [
+      { path: continuationPath, before: "unsaved text", after: "assistant edit" },
+    ]);
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: workspace switch and duplicate clicks during checkpoint preparation do not start ACP", async () => {
+  let release;
+  const { acp, workspace, env } = continuationFixture({
+    snapshotMarkdown: () => new Promise(resolve => { release = resolve; }),
+  });
+  try {
+    await submitContinuation(env);
+    assert.ok(release);
+    env.container.querySelector('[data-q-action="submit"]').dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks(30);
+    assert.deepEqual(workspace.snapshots, ["C:/ws"]);
+    workspace.folder = "C:/other";
+    workspace.path = "C:/other/4.3.md";
+    env.emit("workspace:change");
+    release({ files: { [continuationPath]: "middle" }, skippedCount: 0 });
+    await flushMicrotasks(100);
+    assert.equal(acp.spawns.filter(spawn => spawn.args.includes("acp")).length, 0);
+    env.flushRaf(3);
+    assert.ok(env.container.querySelector('[data-q-action="submit"]'));
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: stale native question cannot attach writes to a later user turn", async () => {
+  const { acp, workspace, env } = continuationFixture({ olderQuestion: true });
+  try {
+    env.mountUi();
+    await flushMicrotasks(30);
+    env.flushRaf(3);
+    const option = env.container.querySelector('[data-q-action="toggle-option"]');
+    assert.ok(option);
+    // Even if a stale event is dispatched programmatically, the old card must not continue.
+    option.dispatchEvent({ type: "click", bubbles: true });
+    const forged = env.doc.createElement("button");
+    forged.setAttribute("data-q-action", "submit");
+    forged.setAttribute("data-message-id", "a");
+    env.container.querySelector('[data-role="messages"]').appendChild(forged);
+    forged.dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks(100);
+    assert.equal(acp.spawns.filter(spawn => spawn.args.includes("acp")).length, 0);
+    assert.deepEqual(workspace.snapshots, []);
+  } finally { env.dispose(); }
 });
 
 test("E2E mock host: Ask Columbia on fresh openOnDemand mount focuses composer once ready", async () => {
@@ -802,6 +1064,76 @@ test("E2E mock host: Apply auto-locates paraphrased block, sets Columbia title, 
   }
 });
 
+test("E2E mock host: timeline examples retain independent view and applied state on refresh", async () => {
+  const original = "Original sentence.";
+  const first = "> [!EXAMPLE]\n> First revision.\n\n> [!EXAMPLE]\n> Alternative revision.";
+  const second = "> [!EXAMPLE]\n> Another revision.";
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: original,
+    selection: { from: 0, to: original.length, text: original },
+    storedSessions: [{
+      id: "s-example",
+      title: "Examples",
+      provider: "antigravity",
+      scope: "C:/ws",
+      messages: [{
+        id: "u-example",
+        role: "user",
+        content: "Revise the sentence",
+        contexts: [{
+          id: "ctx-example", kind: "selection", docId: "d1",
+          path: "C:/ws/4.3.md", from: 0, to: original.length, text: original,
+        }],
+      }, {
+        id: "a-example",
+        role: "assistant",
+        status: "done",
+        content: first + "\n\n" + second,
+        timelineBlocks: [
+          { id: "text:first", type: "text", text: first },
+          { id: "tool", type: "tool", key: "tool", kind: "read", name: "read", status: "done" },
+          { id: "text:second", type: "text", text: second },
+        ],
+      }],
+    }],
+  });
+  try {
+    env.mountUi();
+    await flushMicrotasks(30);
+    env.flushRaf(3);
+
+    const examples = () => env.container.querySelectorAll("[data-columbia-example]");
+    const applyBtns = () => env.container.querySelectorAll("[data-example-apply]");
+    assert.equal(examples().length, 3);
+    const ids = applyBtns().map((btn) => btn.dataset.exampleApply);
+    assert.equal(new Set(ids).size, 3, "examples in separate text blocks must have different IDs");
+
+    examples()[2].querySelector('[data-example-view="raw"]').dispatchEvent({ type: "click", bubbles: true });
+    applyBtns()[0].dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks(20);
+    assert.equal(env.reviews.length, 1);
+    assert.equal(env.reviews[0].proposed, "First revision.");
+
+    // A refresh while the editor review is pending replaces the original button.
+    env.emit("workspace:refresh");
+    await flushMicrotasks(15);
+    env.flushRaf(3);
+    assert.deepEqual(examples().map((example) => example.dataset.mode), ["preview", "preview", "raw"]);
+    assert.ok(applyBtns().every((btn) => !btn.classList.contains("is-applied")));
+
+    env.acceptReview(0);
+    env.emit("workspace:refresh");
+    await flushMicrotasks(15);
+    env.flushRaf(3);
+    assert.deepEqual(applyBtns().map((btn) => btn.dataset.exampleApply), ids);
+    assert.deepEqual(applyBtns().map((btn) => btn.classList.contains("is-applied")), [true, false, false]);
+    assert.deepEqual(examples().map((example) => example.dataset.mode), ["preview", "preview", "raw"]);
+    assert.equal(env.getDoc(), "First revision.");
+  } finally {
+    env.dispose();
+  }
+});
+
 test("E2E mock host: Ask Columbia in detached window blurs main editor, calls popup.focus(), and waits for hasFocus()", async () => {
   const env = mountColumbiaWithMockHost({
     docMarkdown: "主窗口文档内容。",
@@ -911,6 +1243,207 @@ test("E2E mock host: Ask Columbia in detached window blurs main editor, calls po
     popupEnv.flushRaf(3);
     assert.equal(popupFocusCalls, settledCalls, "must stop retrying once ownerDoc.hasFocus() is true");
     popupEnv.timers.forEach((t) => globalThis.clearTimeout(t));
+  } finally {
+    env.dispose();
+  }
+});
+
+function createPermissionAcpFixture() {
+  const sent = [];
+  let processEvent;
+  let promptId;
+  let failNextResponse = false;
+  const deliver = (msg) => processEvent({ type: "stdout", line: JSON.stringify({ jsonrpc: "2.0", ...msg }) });
+  return {
+    sent,
+    spawn: async (opts) => {
+      if (!opts.args.includes("acp")) {
+        // Antigravity's independent model-list process.
+        queueMicrotask(() => opts.onEvent({ type: "exit", code: 0 }));
+        return { kill: async () => {} };
+      }
+      processEvent = opts.onEvent;
+      return {
+        kill: async () => {},
+        writeLine: async (line) => {
+          const msg = JSON.parse(line);
+          if (!msg.method && failNextResponse) {
+            failNextResponse = false;
+            throw new Error("synthetic ACP write failure");
+          }
+          sent.push(msg);
+          if (msg.method === "session/prompt") promptId = msg.id;
+          else if (msg.method === "session/cancel") {
+            queueMicrotask(() => deliver({ id: promptId, result: { stopReason: "cancelled" } }));
+          } else if (msg.method && msg.id != null) {
+            queueMicrotask(() => deliver({ id: msg.id, result: msg.method === "session/new" ? { sessionId: "mock-thread" } : {} }));
+          }
+        },
+      };
+    },
+    toolUpdate: () => deliver({ method: "session/update", params: {
+      sessionId: "mock-thread", update: {
+        sessionUpdate: "tool_call", toolCallId: "edit", name: "write_file", kind: "edit",
+        title: "Synthetic edit", status: "in_progress",
+      },
+    } }),
+    request: (id, title, options = [
+      { optionId: "allow", kind: "allow_once", name: "Allow" },
+      { optionId: "deny", kind: "reject_once", name: "Deny" },
+    ]) => deliver({
+      id, method: "session/request_permission", params: {
+        sessionId: "mock-thread",
+        toolCall: { kind: "edit", title },
+        options,
+      },
+    }),
+    failNextResponse: () => { failNextResponse = true; },
+    exit: () => processEvent({ type: "exit", code: 1 }),
+    responses: () => sent.filter((msg) => !msg.method),
+  };
+}
+
+async function startPermissionMockRun(env, acp) {
+  env.mountUi();
+  await flushMicrotasks(50);
+  const input = env.container.querySelector(".columbia-input");
+  input.textContent = "Review the synthetic document";
+  input.dispatchEvent({ type: "input", bubbles: true });
+  env.container.querySelector('[data-action="send"]').dispatchEvent({ type: "click", bubbles: true });
+  await flushMicrotasks(100);
+  env.flushRaf(3);
+  assert.ok(acp.sent.some((msg) => msg.method === "session/prompt"), "ACP prompt must be sent through the composer");
+}
+
+test("E2E mock host: all parallel ACP permissions stay visible, with exact request IDs and validated choices", async () => {
+  const acp = createPermissionAcpFixture();
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: "Synthetic document.",
+    storedSessions: [{ id: "permission-session", title: "Permissions", provider: "antigravity", messages: [] }],
+    acp,
+  });
+  const cards = () => env.container.querySelectorAll(".columbia-perm-card");
+  const click = (button) => button.dispatchEvent({ type: "click", bubbles: true });
+  try {
+    await startPermissionMockRun(env, acp);
+    // Real ACP tool events populate the new timeline rendering branch.
+    acp.toolUpdate();
+    acp.request(17, "Edit first");
+    acp.request("17", "Edit second");
+    acp.request(0, "Edit third");
+    acp.request(0, "Duplicate third");
+    acp.request(0, "Duplicate without options", []);
+    env.flushRaf(3);
+    assert.equal(cards().length, 3, "concurrent requests must not overwrite one another");
+    const [first, second, third] = cards();
+    assert.match(first.textContent, /Edit first/);
+    assert.match(second.textContent, /Edit second/);
+    assert.match(third.textContent, /Edit third/);
+
+    // A stale/mismatched message or undeclared option must not authorize anything.
+    const allow = second.querySelector('[data-option-id="allow"]');
+    const correctMessage = allow.dataset.messageId;
+    allow.dataset.messageId = "different-assistant";
+    click(allow);
+    allow.dataset.messageId = correctMessage;
+    allow.dataset.optionId = "unknown-choice";
+    click(allow);
+    assert.equal(acp.responses().length, 0);
+    allow.dataset.optionId = "allow";
+
+    // Answer the second card first; repeated clicks must send one response only.
+    const deny = second.querySelector('[data-option-id="deny"]');
+    click(deny);
+    click(deny);
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.deepEqual(acp.responses(), [{
+      jsonrpc: "2.0", id: "17", result: { outcome: { outcome: "selected", optionId: "deny" } },
+    }]);
+    assert.equal(cards().length, 2);
+    assert.match(cards()[0].textContent, /Edit first/);
+    assert.match(cards()[1].textContent, /Edit third/);
+
+    // A failed response stays available instead of hanging silently.
+    acp.failNextResponse();
+    click(cards()[0].querySelector('[data-option-id="allow"]'));
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.equal(cards().length, 2);
+    assert.equal(cards()[0].querySelector('[data-option-id="allow"]').disabled, false);
+    assert.match(env.notices.at(-1), /权限答复发送失败/);
+
+    click(cards()[0].querySelector('[data-option-id="allow"]'));
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.equal(cards().length, 1);
+    assert.deepEqual(acp.responses().at(-1), {
+      jsonrpc: "2.0", id: 17, result: { outcome: { outcome: "selected", optionId: "allow" } },
+    });
+    click(cards()[0].querySelector('[data-perm-action="cancel"]'));
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.equal(cards().length, 0);
+    assert.deepEqual(acp.responses().at(-1), {
+      jsonrpc: "2.0", id: 0, result: { outcome: { outcome: "cancelled" } },
+    });
+
+    // Stopping cancels every still-outstanding request using its original wire ID.
+    acp.request(31, "Edit fourth");
+    acp.request("32", "Edit fifth");
+    env.flushRaf(3);
+    assert.equal(cards().length, 2);
+    click(env.container.querySelector('[data-action="stop"]'));
+    await flushMicrotasks(50);
+    env.flushRaf(3);
+    assert.equal(cards().length, 0);
+    assert.deepEqual(acp.responses().slice(-2), [31, "32"].map((id) => ({
+      jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } },
+    })));
+    assert.ok(acp.sent.some((msg) => msg.method === "session/cancel"));
+  } finally {
+    env.dispose();
+  }
+});
+
+test("E2E mock host: a permission card renders only valid option IDs", async () => {
+  const acp = createPermissionAcpFixture();
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: "Synthetic document.",
+    storedSessions: [{ id: "permission-session", title: "Permissions", provider: "antigravity", messages: [] }],
+    acp,
+  });
+  try {
+    await startPermissionMockRun(env, acp);
+    acp.request(21, "Permission", [null, { optionId: "" }, { optionId: "deny", kind: "reject_once" }]);
+    env.flushRaf(3);
+    const options = env.container.querySelectorAll('[data-perm-action="select"]');
+    assert.deepEqual(options.map((button) => button.dataset.optionId), ["deny"]);
+    options[0].dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks(20);
+    assert.deepEqual(acp.responses(), [{ jsonrpc: "2.0", id: 21, result: { outcome: { outcome: "selected", optionId: "deny" } } }]);
+  } finally { env.dispose(); }
+});
+
+test("E2E mock host: ACP process exit clears every pending permission without sending on a closed connection", async () => {
+  const acp = createPermissionAcpFixture();
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: "Synthetic document.",
+    storedSessions: [{ id: "permission-session", title: "Permissions", provider: "antigravity", messages: [] }],
+    acp,
+  });
+  try {
+    await startPermissionMockRun(env, acp);
+    acp.request(41, "Edit first");
+    acp.request(42, "Edit second");
+    env.flushRaf(3);
+    assert.equal(env.container.querySelectorAll(".columbia-perm-card").length, 2);
+    acp.exit();
+    await flushMicrotasks(50);
+    env.flushRaf(3);
+    assert.equal(env.container.querySelectorAll(".columbia-perm-card").length, 0);
+    assert.equal(acp.responses().length, 0);
+    assert.match(env.container.querySelector(".columbia-msg-error").textContent, /ACP 已退出/);
   } finally {
     env.dispose();
   }

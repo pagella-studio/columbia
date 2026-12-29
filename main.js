@@ -494,7 +494,16 @@
     if (!message || !baseline) return;
     run.baseline = null;
     const post = await readSnapshot(api, cwd);
-    const changes = [];
+    // A native question is another execution phase of the same user turn.
+    // Retain earlier changes instead of replacing their checkpoint with this phase.
+    const changesByPath = new Map((run.previousCheckpointChanges || []).map(change => [normalizedPath(change.path), change]));
+    for (const [key, earlier] of changesByPath) {
+      const baselineText = baseline.get(key)?.content ?? null;
+      const finalText = post.get(key)?.content ?? null;
+      if (earlier.after !== baselineText || (!edited.has(key) && earlier.after !== finalText)) {
+        throw new Error("两次执行之间文稿已有其他修改，无法安全合并检查点");
+      }
+    }
     for (const key of new Set([...baseline.keys(), ...post.keys()])) {
       const old = baseline.get(key), next = post.get(key);
       const before = old?.content ?? null, after = next?.content ?? null;
@@ -503,12 +512,17 @@
         run.message.untracked = true;
         continue;
       }
-      changes.push({ path: (next || old).path, before, after });
+      const earlier = changesByPath.get(key);
+      changesByPath.set(key, { path: (next || old).path, before: earlier ? earlier.before : before, after });
     }
+    const changes = [...changesByPath.values()].filter(change => change.before !== change.after);
     if (changes.length) {
       await api.storage.set(checkpointStorageKey(run.session.id, message.id), {
         version: 2, scope, root: cwd, sessionId: run.session.id, messageId: message.id, changes,
       });
+    }
+    if (!changes.length && run.previousCheckpointChanges?.length) {
+      await api.storage.delete(checkpointStorageKey(run.session.id, message.id));
     }
     message.checkpoint = changes.length ? "ready" : "empty";
     if (message.untracked) api.notify("发现没有文件工具记录的变化，撤回不会触碰这些文件");
@@ -1180,12 +1194,15 @@
     }
 
     function renderExample(lines, index, replaceLines) {
-      const raw = options.rawExamples?.has(String(index));
-      const applied = options.appliedExamples?.has(String(index));
+      // Timeline text blocks are rendered independently; their local indexes
+      // must not share view or applied state with another block in the message.
+      const key = options.exampleBlockId ? `${options.exampleBlockId}:${index}` : String(index);
+      const raw = options.rawExamples?.has(key);
+      const applied = options.appliedExamples?.has(key);
       const applyBtnHtml = options.exampleViews
-        ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${index}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
+        ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${escapeHtml(key)}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
         : "";
-      return `<blockquote class="columbia-example" data-columbia-example="${index}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}>
+      return `<blockquote class="columbia-example" data-columbia-example="${escapeHtml(key)}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}>
         <div class="columbia-example-switch" role="group" aria-label="Example view">
           <button type="button" data-example-view="preview" aria-pressed="${!raw}">Preview</button>
           <button type="button" data-example-view="raw" aria-pressed="${Boolean(raw)}">Raw</button>
@@ -2450,7 +2467,7 @@ function sameQuestionList(a, b) {
           : extractColumbiaQuestions(sourceText);
         const parsedApply = extractColumbiaApplyRequests(parsed.content);
         const mdHtml = parsedApply.content
-          ? (renderTextMd ? renderTextMd(parsedApply.content, isActiveText && activeTextStreaming) : escapeHtml(parsedApply.content))
+          ? (renderTextMd ? renderTextMd(parsedApply.content, isActiveText && activeTextStreaming, node.id) : escapeHtml(parsedApply.content))
           : "";
         const inlineQuestionCards = !hasNativeQuestions && parsed.questions.length > 0
           ? renderQuestionCardsHtml(
@@ -3056,8 +3073,13 @@ function sameQuestionList(a, b) {
       notify(method, params) {
         return sendJson({ jsonrpc: "2.0", method, params }).catch(() => {});
       },
-      respond(id, result) {
-        return sendJson({ jsonrpc: "2.0", id, result }).catch(() => {});
+      async respond(id, result) {
+        try {
+          await sendJson({ jsonrpc: "2.0", id, result });
+          return true;
+        } catch {
+          return false;
+        }
       },
       respondError(id, code, message) {
         return sendJson({ jsonrpc: "2.0", id, error: { code, message: String(message || "error") } }).catch(() => {});
@@ -4685,15 +4707,16 @@ function sameQuestionList(a, b) {
     const title = permission.toolCall?.title || permission.toolCall?.name || "请求操作权限";
     const loc = permission.toolCall?.locations?.[0]?.path || permission.toolCall?.rawInput?.Path || permission.toolCall?.rawInput?.path || "";
     const summary = loc || summarize(permission.toolCall?.rawInput || permission.toolCall?.args || "", 180);
+    const disabled = permission.responding ? " disabled" : "";
     const buttons = permission.options.map((opt) => {
       const kind = String(opt.kind || "");
       const cls = kind.includes("allow") ? " is-primary" : "";
-      return `<button type="button" class="columbia-perm-btn${cls}" data-perm-action="select" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(String(permission.id))}" data-option-id="${escapeHtml(opt.optionId)}">${escapeHtml(opt.name || opt.optionId)}</button>`;
+      return `<button type="button" class="columbia-perm-btn${cls}" data-perm-action="select" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(permission.key)}" data-option-id="${escapeHtml(opt.optionId)}"${disabled}>${escapeHtml(opt.name || opt.optionId)}</button>`;
     }).join("");
     return `<div class="columbia-perm-card" role="region" aria-label="权限确认">
       <div class="columbia-perm-head"><strong>需要确认：${escapeHtml(title)}</strong></div>
       ${summary ? `<div class="columbia-perm-summary">${escapeHtml(summary)}</div>` : ""}
-      <div class="columbia-perm-actions">${buttons}<button type="button" class="columbia-perm-btn" data-perm-action="cancel" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(String(permission.id))}">取消</button></div>
+      <div class="columbia-perm-actions">${buttons}<button type="button" class="columbia-perm-btn" data-perm-action="cancel" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(permission.key)}"${disabled}>取消</button></div>
     </div>`;
   }
 
@@ -4724,7 +4747,7 @@ function sameQuestionList(a, b) {
         if (permBtn.dataset.permAction === "cancel") {
           app.respondPermission && app.respondPermission(msgId, permId, "");
         } else {
-          app.respondPermission && app.respondPermission(msgId, permId, permBtn.dataset.optionId || "");
+          app.respondPermission && app.respondPermission(msgId, permId, permBtn.dataset.optionId);
         }
         return;
       }
@@ -4996,7 +5019,7 @@ function sameQuestionList(a, b) {
     const composerContexts = new Map();
     const composerImages = new Map();
     const composerFiles = new Map();
-    const acceptedExampleKeys = new Set();
+    const acceptedExamplesByMessage = new Map();
     const cleanups = [];
     if (topChromeEl) {
       let topHideTimer = null;
@@ -5078,7 +5101,6 @@ function sameQuestionList(a, b) {
         ...session,
         messages: session.messages.map((message) => {
           const copy = { ...message };
-          delete copy.pendingPermission;
           delete copy.thoughtStartedAt;
           delete copy.workflowStartedAt;
           return copy;
@@ -6449,13 +6471,9 @@ function sameQuestionList(a, b) {
         if (!appliedExamplesByMessage.has(id)) appliedExamplesByMessage.set(id, new Set());
         appliedExamplesByMessage.get(id).add(btn.dataset.exampleApply);
       }
-      for (const key of acceptedExampleKeys) {
-        const sep = key.lastIndexOf(":");
-        if (sep <= 0) continue;
-        const msgId = key.slice(0, sep);
-        const exIdx = key.slice(sep + 1);
+      for (const [msgId, keys] of acceptedExamplesByMessage) {
         if (!appliedExamplesByMessage.has(msgId)) appliedExamplesByMessage.set(msgId, new Set());
-        appliedExamplesByMessage.get(msgId).add(exIdx);
+        for (const key of keys) appliedExamplesByMessage.get(msgId).add(key);
       }
       const workflowChoices = new Map();
       for (const block of messagesEl.querySelectorAll("[data-workflow-choice]")) {
@@ -6566,8 +6584,10 @@ function sameQuestionList(a, b) {
               message.status === "running" || streaming
             )
           : "";
-        const permissionHtml = message.status === "running" && message.pendingPermission
-          ? renderPermissionCardHtml(message.id, message.pendingPermission)
+        const permissionHtml = message.status === "running"
+          ? Array.from(runtimes.get(session.id)?.pendingPermissions?.values() || [])
+            .filter((permission) => permission.assistant === message)
+            .map((permission) => renderPermissionCardHtml(message.id, permission)).join("")
           : "";
         const actions = message.status === "error" && message === session.messages.at(-1)
           ? `<div class="columbia-msg-actions"><button type="button" class="columbia-msg-action" data-message-action="retry" data-message-id="${escapeHtml(message.id)}">重试</button></div>`
@@ -6590,7 +6610,7 @@ function sameQuestionList(a, b) {
           !streaming &&
           hasAnswer &&
           !hasNativeQuestions &&
-          !message.pendingPermission &&
+          !permissionHtml &&
           parsedQuestions.questions.length === 0;
         const followWorkingHtml = showFollowWorking
           ? thinkingMarkup(activeWorkingLabel, "columbia-thinking-follow")
@@ -6628,8 +6648,9 @@ function sameQuestionList(a, b) {
             messageAnswers: message.questionAnswers || null,
             hasNativeQuestions,
             renderThoughtMarkdown: (raw, isLive) => renderMarkdown(raw, { streaming: isLive }),
-            renderTextMarkdown: (raw, isLive) => renderMarkdown(raw, {
+            renderTextMarkdown: (raw, isLive, blockId) => renderMarkdown(raw, {
               streaming: isLive,
+              exampleBlockId: blockId,
               exampleViews: !isLive && message.status !== "running",
               rawExamples: rawExamplesByMessage.get(message.id),
               appliedExamples: appliedExamplesByMessage.get(message.id),
@@ -6737,7 +6758,6 @@ function sameQuestionList(a, b) {
         assistant.workflowDurationMs = Math.max(100, Date.now() - assistant.workflowStartedAt);
       }
       if (result && result.finalText !== undefined) assistant.content = result.finalText;
-      delete assistant.pendingPermission;
       assistant.status = result && result.status ? result.status : "done";
       assistant.error = result && result.error ? result.error : "";
       if (result && result.usage) assistant.usage = result.usage;
@@ -6765,15 +6785,14 @@ function sameQuestionList(a, b) {
 
     function cancelPendingPermissions(runtime) {
       if (!runtime || !runtime.pendingPermissions) return;
-      for (const [id, entry] of runtime.pendingPermissions.entries()) {
-        if (runtime.client && !runtime.client.isClosed()) {
-          void runtime.client.respond(id, { outcome: { outcome: "cancelled" } });
-        }
-        if (entry.assistant && entry.assistant.pendingPermission && entry.assistant.pendingPermission.id === id) {
-          delete entry.assistant.pendingPermission;
+      for (const entry of runtime.pendingPermissions.values()) {
+        if (!entry.responding && runtime.client && !runtime.client.isClosed()) {
+          // Preserve the original JSON-RPC ID (including its type).
+          void runtime.client.respond(entry.id, { outcome: { outcome: "cancelled" } });
         }
       }
       runtime.pendingPermissions.clear();
+      queueRender();
     }
 
     function disposeRuntime(runtime) {
@@ -6941,8 +6960,12 @@ function sameQuestionList(a, b) {
       if (disposed || !runtime.alive) return;
       if (msg.method === "session/request_permission") {
         const turn = runtime.turn;
-        const options = Array.isArray(msg.params?.options) ? msg.params.options : [];
-        if (!turn || turn.run.finished || !options.length) {
+        // Do not let a repeated request replace or answer an outstanding card.
+        if (Array.from(runtime.pendingPermissions.values()).some((entry) => entry.id === msg.id)) return;
+        const options = Array.isArray(msg.params?.options)
+          ? msg.params.options.filter((option) => typeof option?.optionId === "string" && option.optionId.length > 0)
+          : [];
+        if (!turn || turn.run.finished || runtime.cancelTimer || !options.length) {
           void runtime.client.respond(msg.id, { outcome: { outcome: "cancelled" } });
           return;
         }
@@ -6962,14 +6985,16 @@ function sameQuestionList(a, b) {
           void runtime.client.respond(msg.id, { outcome: autoRejectOutcome });
           return;
         }
+        // The UI key remains unique if a later runtime reuses the RPC ID.
         const perm = {
+          key: uid("permission"),
           id: msg.id,
           toolCall,
           options,
           assistant: turn.run.assistant,
+          responding: false,
         };
-        runtime.pendingPermissions.set(String(msg.id), perm);
-        turn.run.assistant.pendingPermission = perm;
+        runtime.pendingPermissions.set(perm.key, perm);
         queueRender();
         return;
       }
@@ -7475,6 +7500,76 @@ function sameQuestionList(a, b) {
       finishRun(run, { status: "canceled", error: "已停止" });
     }
 
+    function validateRunContext(ctx, write) {
+      if (!ctx.cwd) throw new Error("请先打开文稿目录或工作区，避免在应用安装目录运行");
+      if (ctx.docPath && !isPathInside(ctx.docPath, ctx.cwd) && !ctx.snapshot?.isVirtual) {
+        throw new Error("当前文稿不在工作区中，请切换工作区或关闭此文稿");
+      }
+      if (write && [...activeRuns.values()].some(run => !run.review && writable(run.provider, run.cfg) &&
+        (isPathInside(run.cwd, ctx.cwd) || isPathInside(ctx.cwd, run.cwd)))) {
+        throw new Error("这个工作区正在执行写入任务，请等待完成后再发送");
+      }
+    }
+
+    function validateRunDocument(ctx) {
+      const current = resolveWorkspaceContext(api);
+      if (current.snapshot?.selection?.from !== ctx.snapshot?.selection?.from ||
+          current.snapshot?.selection?.to !== ctx.snapshot?.selection?.to || current.snapshot?.docId !== ctx.snapshot?.docId || current.snapshot?.markdown !== ctx.snapshot?.markdown) {
+        throw new Error("文稿已切换或改动，请核对后重新发送");
+      }
+    }
+
+    async function prepareRunBaseline(ctx, write, valid, capture = write) {
+      if (write && ctx.snapshot?.dirty && ctx.docPath && !ctx.snapshot.isVirtual) {
+        const tab = api.workspace.getOpenTabs().find(t => t.id === ctx.snapshot.docId);
+        const disk = await api.workspace.readFile(ctx.docPath);
+        if (!valid()) return null;
+        if (!tab || disk !== tab.savedContent || resolveWorkspaceContext(api).snapshot?.docId !== tab.id) {
+          throw new Error("文稿已变化，请先核对并保存当前文稿");
+        }
+        await api.workspace.saveActiveDoc();
+        if (!valid()) return null;
+        if (await api.workspace.readFile(ctx.docPath) !== ctx.snapshot.markdown) {
+          throw new Error("当前文稿未保存成功，已停止发送");
+        }
+      }
+      if (!valid()) return null;
+      let baseline = null;
+      if (capture) {
+        try { baseline = await readSnapshot(api, ctx.cwd); }
+        catch (error) {
+          if (!valid()) return null;
+          if (!await confirmModal(api, {
+            title: "文件检查点不可用",
+            message: "无法创建完整的文件检查点：" + errorMessage(error) + "\n本轮只能撤回对话，仍要发送吗？",
+            confirmLabel: "仍要发送",
+          })) return null;
+        }
+      }
+      if (!valid()) return null;
+      return { baseline };
+    }
+
+    async function previousContinuationChanges(session, userMsg, ctx, scope) {
+      if (userMsg.checkpoint === "empty") return [];
+      if (userMsg.checkpoint !== "ready") throw new Error("此前的文件检查点不可用");
+      const cp = await api.storage.get(checkpointStorageKey(session.id, userMsg.id));
+      if (!cp || cp.version !== 2 || cp.scope !== scope || normalizedPath(cp.root) !== normalizedPath(ctx.cwd) ||
+          cp.sessionId !== session.id || cp.messageId !== userMsg.id || !Array.isArray(cp.changes) || !cp.changes.length) {
+        throw new Error("此前的文件检查点缺失或不匹配");
+      }
+      const paths = new Set();
+      for (const item of cp.changes) {
+        const key = normalizedPath(item?.path);
+        if (!item || !isPathInside(item.path, ctx.cwd) || paths.has(key) ||
+            ![item.before, item.after].every(value => value === null || typeof value === "string")) {
+          throw new Error("此前的文件检查点内容无效");
+        }
+        paths.add(key);
+      }
+      return cp.changes;
+    }
+
     async function handleSend(retry = null, retryContexts = null, retryFiles = null, retryImages = null) {
       if (!ready || disposed || checkpointBusy || rewindInFlight) return;
       stickToBottom = true;
@@ -7524,15 +7619,8 @@ function sameQuestionList(a, b) {
       try {
         const command = await prepareCommand(value, provider, ctx);
         if (!command || !valid()) return false;
-        if (!ctx.cwd) throw new Error("请先打开文稿目录或工作区，避免在应用安装目录运行");
-        if (ctx.docPath && !isPathInside(ctx.docPath, ctx.cwd) && !ctx.snapshot?.isVirtual) {
-          throw new Error("当前文稿不在工作区中，请切换工作区或关闭此文稿");
-        }
         const write = !command.review && writable(provider, cfg);
-        if (write && [...activeRuns.values()].some(run => !run.review && writable(run.provider, run.cfg) &&
-          (isPathInside(run.cwd, ctx.cwd) || isPathInside(ctx.cwd, run.cwd)))) {
-          throw new Error("这个工作区正在执行写入任务，请等待完成后再发送");
-        }
+        validateRunContext(ctx, write);
         if (session.messages.length && session.scope !== scope) {
           const droppedContexts = attachedContexts.length > 0;
           session = createSession({ provider, persist: false });
@@ -7542,38 +7630,10 @@ function sameQuestionList(a, b) {
             ? "工作区已变化，已开启独立会话，原工作区的选区上下文未发送"
             : "工作区已变化，已开启独立会话，旧历史仍保留在近期会话中");
         }
-        if (write && ctx.snapshot?.dirty && ctx.docPath && !ctx.snapshot.isVirtual) {
-          const tab = api.workspace.getOpenTabs().find(t => t.id === ctx.snapshot.docId);
-          const disk = await api.workspace.readFile(ctx.docPath);
-          if (!valid()) return;
-          if (!tab || disk !== tab.savedContent || resolveWorkspaceContext(api).snapshot?.docId !== tab.id) {
-            throw new Error("文稿已变化，请先核对并保存当前文稿");
-          }
-          await api.workspace.saveActiveDoc();
-          if (!valid()) return;
-          if (await api.workspace.readFile(ctx.docPath) !== ctx.snapshot.markdown) {
-            throw new Error("当前文稿未保存成功，已停止发送");
-          }
-        }
-        if (!valid()) return;
-        let baseline = null;
-        if (write) {
-          try { baseline = await readSnapshot(api, ctx.cwd); }
-          catch (error) {
-            if (!valid()) return;
-            if (!await confirmModal(api, {
-              title: "文件检查点不可用",
-              message: "无法创建完整的文件检查点：" + errorMessage(error) + "\n本轮只能撤回对话，仍要发送吗？",
-              confirmLabel: "仍要发送",
-            })) return;
-          }
-        }
-        if (!valid()) return;
-        const current = resolveWorkspaceContext(api);
-        if (current.snapshot?.selection?.from !== ctx.snapshot?.selection?.from ||
-            current.snapshot?.selection?.to !== ctx.snapshot?.selection?.to || current.snapshot?.docId !== ctx.snapshot?.docId || current.snapshot?.markdown !== ctx.snapshot?.markdown) {
-          throw new Error("文稿已切换或改动，请核对后重新发送");
-        }
+        const prepared = await prepareRunBaseline(ctx, write, valid);
+        if (!prepared || !valid()) return false;
+        validateRunDocument(ctx);
+        const { baseline } = prepared;
         const shouldAutoName = session.title === "新会话" && !session.titleManuallyRenamed;
         const message = { id: uid("msg"), role: "user", content: rawValue, contexts: attachedContexts.map((context) => ({ ...context })), images: attachedImages.map((img) => ({ ...img })), files: attachedFiles.map((file) => ({ ...file })), status: "done", createdAt: Date.now(),
           scope, checkpoint: write ? "unavailable" : "empty" };
@@ -8830,21 +8890,29 @@ function sameQuestionList(a, b) {
       if (Array.isArray(message.questions) && message.questions.length > 0) return message.questions;
       return extractColumbiaQuestions(message.content).questions;
     };
-    const respondPermission = (messageId, permId, optionId) => {
+    const respondPermission = async (messageId, permId, optionId) => {
       const session = activeSession();
       const runtime = session ? runtimes.get(session.id) : null;
-      if (!runtime || !runtime.pendingPermissions || !runtime.client) return;
+      if (!runtime || !runtime.alive || !runtime.client || runtime.client.isClosed() || runtime.turn?.run.finished) return;
       const key = String(permId || "");
       const entry = runtime.pendingPermissions.get(key);
-      if (!entry) return;
-      runtime.pendingPermissions.delete(key);
-      if (entry.assistant && entry.assistant.pendingPermission && String(entry.assistant.pendingPermission.id) === key) {
-        delete entry.assistant.pendingPermission;
-      }
-      if (optionId) {
-        void runtime.client.respond(entry.id, { outcome: { outcome: "selected", optionId } });
+      if (!entry || entry.responding || entry.assistant.id !== messageId ||
+          runtime.turn?.run.assistant !== entry.assistant) return;
+      if (optionId !== "" && (typeof optionId !== "string" || !entry.options.some((option) => option.optionId === optionId))) return;
+      entry.responding = true;
+      queueRender();
+      const outcome = optionId === ""
+        ? { outcome: "cancelled" }
+        : { outcome: "selected", optionId };
+      const sent = await runtime.client.respond(entry.id, { outcome });
+      // Cancellation, process exit or a new turn may have cleared this entry
+      // while the response was being written.
+      if (runtime.pendingPermissions.get(key) !== entry) return;
+      if (sent) {
+        runtime.pendingPermissions.delete(key);
       } else {
-        void runtime.client.respond(entry.id, { outcome: { outcome: "cancelled" } });
+        entry.responding = false;
+        api.notify("权限答复发送失败，请重试或停止任务");
       }
       queueRender();
     };
@@ -8877,12 +8945,12 @@ function sameQuestionList(a, b) {
       const qState = ensureQuestionState(messageId, qIndex);
       qState.other = String(value || "");
     };
-    const submitQuestions = (messageId) => {
+    const submitQuestions = async (messageId) => {
       const session = activeSession();
-      if (!session || activeRuns.has(session.id)) return;
+      if (!ready || disposed || checkpointBusy || rewindInFlight || !session || activeRuns.has(session.id)) return;
       const message = session.messages.find((item) => item.id === messageId);
       const questions = getQuestionList(messageId);
-      if (!message || !questions.length) return;
+      if (!message || message !== session.messages.at(-1) || message.status === "running" || !questions.length) return;
       const state = questionDrafts[messageId] || {};
       const lines = [];
       const answers = [];
@@ -8903,59 +8971,120 @@ function sameQuestionList(a, b) {
       const hasNative = Array.isArray(message.questions) && message.questions.length > 0;
       if (session.provider === "antigravity" && hasNative) {
         const ctx = resolveWorkspaceContext(api);
-        if (!ctx.cwd) {
-          api.notify("请先打开文稿目录或工作区，避免在应用安装目录运行");
-          return;
-        }
-        delete questionDrafts[messageId];
-        // Same-turn inline continuation: keep the answered card inside this
-        // assistant message without spawning a new user chat bubble.
-        const rounds = Array.isArray(message.questionRounds) ? [...message.questionRounds] : [];
-        const toolCallId = message.questionsToolCallId ? String(message.questionsToolCallId) : "";
-        rounds.push({
-          questions: message.questions,
-          answers,
-          ...(toolCallId ? { toolCallIds: [toolCallId] } : {}),
-        });
-        message.questionRounds = rounds;
-        if (Array.isArray(message.timelineBlocks)) {
-          appendTimelineQuestion(message, message.questions, answers, toolCallId ? [toolCallId] : []);
-          appendTimelineWaitingThought(message);
-        }
-        delete message.questions;
-        delete message.questionsToolCallId;
-        delete message.questionAnswers;
-        const oldTw = streamTypewriters.get(message.id);
-        if (oldTw) {
-          if (oldTw.raf != null) cancelAnimationFrame(oldTw.raf);
-          oldTw.done = true;
-          streamTypewriters.delete(message.id);
-        }
-        message.status = "running";
-        message.error = "";
         const scope = scopeOf(ctx);
         const cfg = { ...settings.providers.antigravity };
-        const userMsg = [...session.messages].reverse().find((item) => item.role === "user") || { scope, checkpoint: "empty" };
-        const run = {
-          id: uid("run"), session, assistant: message, provider: "antigravity", finished: false,
-          handle: null, turn: null, cwd: ctx.cwd, scope, cfg,
-          message: userMsg, baseline: null, review: false, edited: new Set(), tools: new Map(),
-        };
-        activeRuns.set(session.id, run);
-        session.updatedAt = Date.now();
-        persistSessions();
-        queueRender();
-        const buildReplayPrompt = () => buildChatPromptWithMeta(
-          api,
-          { ...session, replayHistory: true, messages: [...session.messages] },
-          answerText,
-          "",
-          [],
-          [],
-          [],
-          { forceFullRules: true },
-        );
-        startAntigravityRun(run, session, answerText, buildReplayPrompt, { isQuestionContinuation: true });
+        const write = writable("antigravity", cfg);
+        const userMsg = [...session.messages].reverse().find((item) => item.role === "user");
+        const binding = JSON.stringify(["antigravity", cfg, scope]);
+        const revision = ++sendRevision;
+        const draftSignature = JSON.stringify(state);
+        const valid = () => !disposed && revision === sendRevision && session === activeSession()
+          && session.provider === "antigravity" && scopeOf(resolveWorkspaceContext(api)) === scope
+          && JSON.stringify(cfg) === JSON.stringify(settings.providers.antigravity)
+          && message === session.messages.at(-1) && Boolean(message.questions?.length)
+          && !activeRuns.has(session.id)
+          && JSON.stringify(questionDrafts[messageId] || {}) === draftSignature;
+        checkpointBusy = true;
+        updateComposerState();
+        try {
+          validateRunContext(ctx, write);
+          if (!userMsg || session.scope !== scope || userMsg.scope !== scope ||
+              (session.boundCwd && normalizedPath(session.boundCwd) !== normalizedPath(ctx.cwd))) {
+            throw new Error("请返回原工作区后再继续回答");
+          }
+          if (session.binding && session.binding !== binding) {
+            throw new Error("会话的运行设置已变化，请恢复原设置后再继续回答");
+          }
+
+          let previousCheckpointChanges = null;
+          if (write) {
+            try { previousCheckpointChanges = await previousContinuationChanges(session, userMsg, ctx, scope); }
+            catch (error) {
+              if (!valid()) return;
+              if (!await confirmModal(api, {
+                title: "文件检查点不可用",
+                message: errorMessage(error) + "\n本轮只能撤回对话，仍要继续回答吗？",
+                confirmLabel: "仍要继续",
+              })) return;
+            }
+          }
+          if (!valid()) return;
+          const prepared = await prepareRunBaseline(ctx, write, valid, write && previousCheckpointChanges !== null);
+          if (!prepared || !valid()) return;
+          validateRunDocument(ctx);
+          // Do not mark an incomplete earlier phase as a fully restorable turn.
+          const baseline = write && previousCheckpointChanges === null ? null : prepared.baseline;
+          if (write) {
+            const previousStatus = userMsg.checkpoint;
+            userMsg.checkpoint = "unavailable";
+            // Persist the invalidation before allowing another write phase, so
+            // interruption cannot leave a stale earlier checkpoint advertised.
+            if (!await persistSessions() || !valid()) {
+              userMsg.checkpoint = previousStatus;
+              await persistSessions();
+              return;
+            }
+            try { validateRunDocument(ctx); }
+            catch (error) {
+              userMsg.checkpoint = previousStatus;
+              await persistSessions();
+              throw error;
+            }
+          }
+          delete questionDrafts[messageId];
+          // Same-turn inline continuation: keep the answered card inside this
+          // assistant message without spawning a new user chat bubble.
+          const rounds = Array.isArray(message.questionRounds) ? [...message.questionRounds] : [];
+          const toolCallId = message.questionsToolCallId ? String(message.questionsToolCallId) : "";
+          rounds.push({
+            questions: message.questions,
+            answers,
+            ...(toolCallId ? { toolCallIds: [toolCallId] } : {}),
+          });
+          message.questionRounds = rounds;
+          if (Array.isArray(message.timelineBlocks)) {
+            appendTimelineQuestion(message, message.questions, answers, toolCallId ? [toolCallId] : []);
+            appendTimelineWaitingThought(message);
+          }
+          delete message.questions;
+          delete message.questionsToolCallId;
+          delete message.questionAnswers;
+          const oldTw = streamTypewriters.get(message.id);
+          if (oldTw) {
+            if (oldTw.raf != null) cancelAnimationFrame(oldTw.raf);
+            oldTw.done = true;
+            streamTypewriters.delete(message.id);
+          }
+          message.status = "running";
+          message.error = "";
+          const run = {
+            id: uid("run"), session, assistant: message, provider: "antigravity", finished: false,
+            handle: null, turn: null, cwd: ctx.cwd, scope, cfg,
+            message: userMsg, baseline, previousCheckpointChanges, review: false, edited: new Set(), tools: new Map(),
+          };
+          session.binding = binding;
+          session.boundCwd = ctx.cwd;
+          activeRuns.set(session.id, run);
+          session.updatedAt = Date.now();
+          persistSessions();
+          queueRender();
+          const buildReplayPrompt = () => buildChatPromptWithMeta(
+            api,
+            { ...session, replayHistory: true, messages: [...session.messages] },
+            answerText,
+            "",
+            [],
+            [],
+            [],
+            { forceFullRules: true },
+          );
+          startAntigravityRun(run, session, answerText, buildReplayPrompt, { isQuestionContinuation: true });
+        } catch (error) {
+          if (!disposed) api.notify(errorMessage(error));
+        } finally {
+          checkpointBusy = false;
+          if (!disposed) { updateComposerState(); queueRender(); }
+        }
         return;
       }
       delete questionDrafts[messageId];
@@ -9029,7 +9158,7 @@ function sameQuestionList(a, b) {
         api.notify("无法唯一打开会话选区所在的文档，请先打开原文档");
         return;
       }
-      const exampleIdx = String(btnEl?.dataset?.exampleApply ?? "");
+      const exampleKey = String(btnEl?.dataset?.exampleApply ?? "");
       const assistantMsg = session.messages[msgIdx];
       const hintText = assistantMsg ? String(assistantMsg.content || "") : "";
       const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText, replaceLines);
@@ -9053,7 +9182,10 @@ function sameQuestionList(a, b) {
         diffHtml,
         onDecision: (accepted) => {
           if (accepted === true) {
-            if (exampleIdx) acceptedExampleKeys.add(`${messageId}:${exampleIdx}`);
+            if (exampleKey) {
+              if (!acceptedExamplesByMessage.has(messageId)) acceptedExamplesByMessage.set(messageId, new Set());
+              acceptedExamplesByMessage.get(messageId).add(exampleKey);
+            }
             if (btnEl && btnEl.isConnected) {
               btnEl.classList.add("is-applied");
               btnEl.textContent = "已应用";
