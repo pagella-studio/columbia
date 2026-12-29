@@ -484,7 +484,8 @@ async function flushMicrotasks(turns = 12) {
   }
 }
 
-function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = null, acp = null }) {
+function mountColumbiaWithMockHost(options) {
+  const { docMarkdown, selection, storedSessions = null, acp = null } = options;
   const { doc, win, flushRaf, timers } = createFakeHostEnv();
   const storage = new Map();
   if (storedSessions) storage.set("sessions", storedSessions);
