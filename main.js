@@ -319,7 +319,16 @@
     };
     const onViewportChange = () => closeFloatingDropdown();
     const onScroll = (event) => {
-      if (event && event.target && menu.contains(event.target)) return;
+      const target = event?.target;
+      if (target && menu.contains(target)) return;
+      if (
+        target
+        && target !== ownerDoc
+        && target !== ownerDoc.documentElement
+        && !(typeof target.contains === "function" && target.contains(trigger))
+      ) {
+        return;
+      }
       closeFloatingDropdown();
     };
     const onMenuClick = (event) => {
@@ -4797,6 +4806,9 @@ function sameQuestionList(a, b) {
       <section class="columbia-main">
         <div class="columbia-messages" data-role="messages"></div>
         <div class="columbia-composer">
+          <button type="button" class="columbia-scroll-bottom-btn" data-role="scroll-bottom" data-action="scroll-bottom" title="滚动到底部" aria-label="滚动到底部" hidden>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.2v9.2M4.2 8.8 8 12.6l3.8-3.8"/></svg>
+          </button>
           <div class="columbia-composer-box" data-accept-native-drop="columbia">
             <div class="columbia-contexts" data-role="composer-contexts" role="list" aria-label="已添加到对话的选区上下文" hidden></div>
             <div class="columbia-images" data-role="composer-images" role="list" aria-label="已添加的附件" hidden></div>
@@ -4877,6 +4889,7 @@ function sameQuestionList(a, b) {
     const attachFileBtn = $('[data-action="attach-file"]');
     const inputEl = $(".columbia-input");
     const contextUsageBtn = $('[data-role="context-usage"]');
+    const scrollBottomBtn = $('[data-role="scroll-bottom"]');
     const sendBtn = $(".columbia-send-main");
 
   let settings = cloneDefaults();
@@ -4943,14 +4956,28 @@ function sameQuestionList(a, b) {
     let stickToBottom = true;
     let lastMessagesScrollTop = 0;
     let programmaticMessagesScroll = false;
+    const updateScrollBottomButton = () => {
+      if (!scrollBottomBtn) return;
+      const distance = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+      scrollBottomBtn.hidden = distance <= 48;
+    };
     const scrollStreamToBottom = (force = false) => {
       if (force) stickToBottom = true;
-      if (!stickToBottom) return;
+      if (!stickToBottom) {
+        updateScrollBottomButton();
+        return;
+      }
       programmaticMessagesScroll = true;
       messagesEl.scrollTop = messagesEl.scrollHeight;
       lastMessagesScrollTop = messagesEl.scrollTop;
       programmaticMessagesScroll = false;
+      updateScrollBottomButton();
     };
+    if (scrollBottomBtn) {
+      scrollBottomBtn.addEventListener("click", () => {
+        scrollStreamToBottom(true);
+      });
+    }
     messagesEl.addEventListener("wheel", (event) => {
       if (event.deltaY < 0) stickToBottom = false;
     }, { passive: true });
@@ -4961,6 +4988,7 @@ function sameQuestionList(a, b) {
       if (distance <= 48) stickToBottom = true;
       else if (top < lastMessagesScrollTop) stickToBottom = false;
       lastMessagesScrollTop = top;
+      updateScrollBottomButton();
     }, { passive: true });
     const modelCache = {};
     let acpCommands = [];
@@ -5524,9 +5552,7 @@ function sameQuestionList(a, b) {
         } catch {}
         try { ownerWin.focus?.(); } catch {}
       }
-      if (ownerDoc.activeElement !== inputEl) {
-        inputEl.focus({ preventScroll: true });
-      }
+      inputEl.focus({ preventScroll: true });
       const sel = ownerWin.getSelection?.();
       if (!sel?.rangeCount || !inputEl.contains(sel.anchorNode)) {
         placeCaretAtEnd(inputEl);
@@ -5560,9 +5586,10 @@ function sameQuestionList(a, b) {
     };
 
     function scheduleComposerFocus(options = {}) {
+      syncDocListeners();
       pendingComposerFocus = {
         focusWindow: Boolean(options && options.focusWindow),
-        deadline: Date.now() + 800,
+        deadline: Date.now() + 1500,
       };
       if (!flushPendingComposerFocus()) {
         scheduleComposerFocusRetry();
@@ -9066,20 +9093,36 @@ function sameQuestionList(a, b) {
         modelToggleBtn.focus();
       }
     };
+    const onWinFocus = () => {
+      if (pendingComposerFocus) {
+        if (!flushPendingComposerFocus()) scheduleComposerFocusRetry();
+      }
+    };
     let boundDoc = null;
+    let boundWin = null;
     function unbindDocListeners() {
-      if (!boundDoc) return;
-      boundDoc.removeEventListener("pointerdown", onDocPointerDown, true);
-      boundDoc.removeEventListener("keydown", onDocKeyDown);
-      boundDoc = null;
+      if (boundDoc) {
+        boundDoc.removeEventListener("pointerdown", onDocPointerDown, true);
+        boundDoc.removeEventListener("keydown", onDocKeyDown);
+        boundDoc = null;
+      }
+      if (boundWin) {
+        boundWin.removeEventListener("focus", onWinFocus);
+        boundWin.removeEventListener("pagella-window-focus", onWinFocus);
+        boundWin = null;
+      }
     }
     function syncDocListeners() {
       const ownerDoc = getOwnerDoc(root);
-      if (ownerDoc === boundDoc) return;
+      const ownerWin = getOwnerWin(root);
+      if (ownerDoc === boundDoc && ownerWin === boundWin) return;
       unbindDocListeners();
       boundDoc = ownerDoc;
+      boundWin = ownerWin;
       ownerDoc.addEventListener("pointerdown", onDocPointerDown, true);
       ownerDoc.addEventListener("keydown", onDocKeyDown);
+      ownerWin.addEventListener("focus", onWinFocus);
+      ownerWin.addEventListener("pagella-window-focus", onWinFocus);
     }
     const dockHost = root.closest("[data-dock-host]");
     const onDockReparent = () => {
@@ -9312,6 +9355,10 @@ function sameQuestionList(a, b) {
       label: "Ask Columbia",
       target: "file-tree",
       onClick: async (node) => {
+        if (settingsReady) {
+          if (settingsOk && !unloaded) addPathToChat(node);
+          return;
+        }
         if (!await loadedSettings || unloaded) return;
         await settingsWrites;
         if (!unloaded) addPathToChat(node);

@@ -1597,6 +1597,15 @@ test("Ask Columbia focus waits for dock reparent / inert release and cancels on 
   assert.match(src, /const onDockReparent = \(\) => \{[\s\S]*?flushPendingComposerFocus\(\)/);
   assert.match(src, /if \(pendingComposerFocus && !composerBox\.contains\(event\.target\)\)/);
   assert.match(src, /pendingFocusAfterMount = false;\s*scheduleComposerFocus\(\{ focusWindow: true \}\)/);
+  assert.match(src, /ownerWin\.addEventListener\("focus", onWinFocus\)/);
+  assert.match(src, /ownerWin\.addEventListener\("pagella-window-focus", onWinFocus\)/);
+});
+
+test("floating dropdown ignores unrelated scroll events and scroll-to-bottom button restores stickToBottom", () => {
+  assert.match(src, /target !== ownerDoc[\s\S]*?target\.contains\(trigger\)/);
+  assert.match(src, /data-role="scroll-bottom"/);
+  assert.match(src, /scrollBottomBtn\.hidden = distance <= 48/);
+  assert.match(src, /scrollBottomBtn\.addEventListener\("click", \(\) => \{\s*scrollStreamToBottom\(true\);/);
 });
 
 test("autoLocateExampleTarget matches paraphrased prose via formula/heading anchors and line hints", () => {
