@@ -5438,7 +5438,13 @@ function sameQuestionList(a, b) {
       if (!isComposerFocusable()) return false;
       const ownerWin = getOwnerWin(inputEl);
       const ownerDoc = getOwnerDoc(inputEl);
-      if (pendingComposerFocus.focusWindow && ownerWin !== window) {
+      const isDetached = ownerWin !== window;
+      if (pendingComposerFocus.focusWindow && isDetached) {
+        try {
+          if (document.activeElement && document.activeElement !== document.body && !root.contains(document.activeElement)) {
+            document.activeElement.blur?.();
+          }
+        } catch {}
         try { ownerWin.focus?.(); } catch {}
       }
       if (ownerDoc.activeElement !== inputEl) {
@@ -5448,7 +5454,8 @@ function sameQuestionList(a, b) {
       if (!sel?.rangeCount || !inputEl.contains(sel.anchorNode)) {
         placeCaretAtEnd(inputEl);
       }
-      if (ownerDoc.activeElement === inputEl) {
+      const winFocused = !isDetached || typeof ownerDoc.hasFocus !== "function" || ownerDoc.hasFocus();
+      if (ownerDoc.activeElement === inputEl && winFocused) {
         clearPendingComposerFocus();
         return true;
       }
@@ -9100,11 +9107,20 @@ function sameQuestionList(a, b) {
       ? (expr, displayMode) => api.ui.renderMath(expr, Boolean(displayMode))
       : null;
     let app = null;
+    let settingsReady = false;
+    let settingsOk = false;
     const loadedSettings = api.storage.get("settings").then(raw => {
       if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) throw new Error("设置格式异常");
       latestSettings = normalizeSettings(raw);
+      settingsReady = true;
+      settingsOk = true;
       return true;
-    }).catch(error => { api.notify("Columbia 设置读取失败：" + errorMessage(error)); return false; });
+    }).catch(error => {
+      settingsReady = true;
+      settingsOk = false;
+      api.notify("Columbia 设置读取失败：" + errorMessage(error));
+      return false;
+    });
     api.registerWorkspaceTab({
       id: "assistant",
       label: "Columbia",
@@ -9185,11 +9201,19 @@ function sameQuestionList(a, b) {
       shortcut: "Ctrl+L",
       showInEditorMenu: true,
       run: async () => {
+        if (settingsReady) {
+          if (settingsOk && !unloaded) addSelectionToChat();
+          return;
+        }
         if (!await loadedSettings || unloaded) return;
         await settingsWrites;
         if (!unloaded) addSelectionToChat();
       },
       runOnPreviewSelection: async (snapshot) => {
+        if (settingsReady) {
+          if (settingsOk && !unloaded) addSelectionToChat(snapshot);
+          return;
+        }
         const scope = scopeOf(resolveWorkspaceContext(api));
         if (!await loadedSettings || unloaded) return;
         await settingsWrites;

@@ -190,6 +190,13 @@ class FakeNode {
     if (!child) return child;
     if (child.parentNode) child.parentNode.removeChild(child);
     child.parentNode = this;
+    if (this.ownerDocument && child.ownerDocument !== this.ownerDocument) {
+      const adopt = (n, d) => {
+        n.ownerDocument = d;
+        for (const c of n.childNodes || []) adopt(c, d);
+      };
+      adopt(child, this.ownerDocument);
+    }
     this.childNodes.push(child);
     return child;
   }
@@ -790,6 +797,120 @@ test("E2E mock host: Apply auto-locates paraphrased block, sets Columbia title, 
     env.acceptReview(1);
     assert.ok(env.getDoc().startsWith("### 4.3.2 参数搜索边界与初值筛选（修订）\n"));
     assert.ok(!env.getDoc().includes("### 4.3.2 ### 4.3.2"));
+  } finally {
+    env.dispose();
+  }
+});
+
+test("E2E mock host: Ask Columbia in detached window blurs main editor, calls popup.focus(), and waits for hasFocus()", async () => {
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: "主窗口文档内容。",
+    selection: { from: 0, to: 7, text: "主窗口文档内容" },
+  });
+  try {
+    // Simulate a focused Markdown editor in the main window.
+    let mainEditorBlurred = false;
+    const mainEditorEl = env.doc.createElement("div");
+    mainEditorEl.blur = () => {
+      mainEditorBlurred = true;
+      env.doc.activeElement = env.doc.body;
+    };
+    env.doc.body.appendChild(mainEditorEl);
+    env.doc.activeElement = mainEditorEl;
+
+    // Create a detached popup window + document for Columbia.
+    const popupEnv = createFakeHostEnv();
+    let popupFocused = false;
+    let popupFocusCalls = 0;
+    popupEnv.doc.hasFocus = () => popupFocused;
+    popupEnv.win.focus = () => { popupFocusCalls += 1; };
+
+    const popupHost = popupEnv.doc.createElement("div");
+    popupHost.setAttribute("data-dock-host", "true");
+    popupEnv.doc.body.appendChild(popupHost);
+    const popupContainer = popupEnv.doc.createElement("div");
+    popupHost.appendChild(popupContainer);
+
+    // Move Columbia's container into the detached popup document and mount it there.
+    popupHost.appendChild(env.container);
+    // Re-activate into popup by swapping container ref via mount:
+    const exportsObj = {};
+    const editorCommands = new Map();
+    let tabContrib = null;
+    const storage = new Map();
+    const api = {
+      storage: {
+        get: async (k) => (storage.has(k) ? structuredClone(storage.get(k)) : null),
+        set: async (k, v) => { storage.set(k, structuredClone(v)); return true; },
+      },
+      notify: () => {},
+      getRules: () => ({ name: "默认母版" }),
+      getSettings: () => ({}),
+      getActiveDoc: () => ({ path: "C:/ws/4.3.md", name: "4.3.md" }),
+      on: () => () => {},
+      registerWorkspaceTab: (c) => { tabContrib = c; },
+      registerSettingsPage: () => {},
+      registerEditorCommand: (cmd) => { editorCommands.set(cmd.id, cmd); },
+      registerContextMenuItem: () => {},
+      onUnload: () => {},
+      ui: { openWorkspaceTab: () => {}, renderMath: null },
+      workspace: {
+        getFolders: () => ["C:/ws"],
+        getOpenTabs: () => [{ id: "d1", path: "C:/ws/4.3.md", name: "4.3.md" }],
+        openFile: async () => true,
+        snapshotMarkdown: async () => ({ files: {}, skippedCount: 0 }),
+      },
+      editor: {
+        getSnapshot: () => ({
+          docId: "d1", path: "C:/ws/4.3.md", name: "4.3.md",
+          markdown: "主窗口文档内容。", selection: { from: 0, to: 7, text: "主窗口文档内容" },
+          cursorLine: 1, dirty: false, isVirtual: false,
+        }),
+        startReview: () => ({ started: true }),
+        applyRangeEdit: () => ({ ok: true }),
+      },
+      process: { spawn: () => { throw new Error("unused"); }, agentCatalog: async () => [] },
+    };
+    const sandbox = {
+      exports: exportsObj,
+      module: { exports: exportsObj },
+      window: env.win,
+      document: env.doc,
+      CustomEvent: env.win.CustomEvent,
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+      ResizeObserver: class ResizeObserver { observe() {} unobserve() {} disconnect() {} },
+      requestAnimationFrame: env.win.requestAnimationFrame,
+      cancelAnimationFrame: env.win.cancelAnimationFrame,
+      setTimeout: env.win.setTimeout,
+      clearTimeout: env.win.clearTimeout,
+      setInterval: env.win.setInterval,
+      clearInterval: env.win.clearInterval,
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise, URL, structuredClone,
+    };
+    vm.runInNewContext(mainSource, sandbox, { filename: "columbia/main.js" });
+    exportsObj.activate(api);
+    tabContrib.render(popupContainer);
+    await flushMicrotasks(30);
+
+    const inputEl = popupContainer.querySelector(".columbia-input");
+    // Invoke Ask Columbia synchronously (settingsReady is true now!).
+    void editorCommands.get("add-to-chat").run();
+    assert.equal(mainEditorBlurred, true, "main window editor must blur immediately so typing never mutates md");
+    assert.ok(popupFocusCalls >= 1, "detached popup window.focus() must be called");
+    assert.equal(mainEditorBlurred, true, "main window editor must blur immediately so typing never mutates md");
+    assert.equal(popupEnv.doc.activeElement, inputEl);
+
+    // While OS window focus hasn't landed yet, plugin must keep retrying popup.focus().
+    popupEnv.flushRaf(1);
+    assert.ok(popupFocusCalls >= 2, "must retry popup.focus() while ownerDoc.hasFocus() is false");
+
+    // Once OS grants focus to the detached window, retrying stops cleanly.
+    popupFocused = true;
+    popupEnv.flushRaf(1);
+    const settledCalls = popupFocusCalls;
+    popupEnv.flushRaf(3);
+    assert.equal(popupFocusCalls, settledCalls, "must stop retrying once ownerDoc.hasFocus() is true");
+    popupEnv.timers.forEach((t) => globalThis.clearTimeout(t));
   } finally {
     env.dispose();
   }

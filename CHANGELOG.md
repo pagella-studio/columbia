@@ -4,6 +4,10 @@
 
 ## [未发布]
 
+### 修复
+
+- 修复 Columbia 拖出为独立窗口（尤其位于副屏）时，从主窗口调用 `Ask Columbia` 未保留用户手势导致 `ownerWin.focus()` 受限、未校验 `ownerDoc.hasFocus()` 及主窗口编辑器未失焦导致继续误改 Markdown 的问题。
+
 ## [1.3.4] - 2026-12-29
 
 ### 新增
