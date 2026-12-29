@@ -4,6 +4,16 @@
 
 ## [未发布]
 
+## [1.2.2] - 2026-12-29
+
+### 修复
+
+- 修复 Columbia 在独立窗口下粘贴时调用主窗口 `document.execCommand("insertText")` 导致内容粘贴到 MD 编辑区的问题；增加 `ownerDocument`/`ownerWindow` 选区校验与 `Range` 回退插入，并阻止 `paste` 事件冒泡。
+- 修复独立窗口下 `/` 与 `$` 命令补全、内联芯片删除、光标定位及焦点恢复仍使用主窗口 `Selection`/`Document` 导致无法正常调出的问题；`suggest()` 创建的菜单节点也统一归属当前窗口。
+- `/grill-me` 询问面板兼容 `{ label / text / title }` 选项对象与 Antigravity 顶层单题 `ask_question` 结构；流式输出期间底部显示“生成中…”而非“已结束”。
+- `columbia-question` 回答在 `handleSend` 失败/取消时自动回滚 `questionAnswers` 并恢复草稿；Antigravity 原生续答前提前校验工作区目录。
+- 修复 `/new` 未刷新消息视图和聚焦输入框的问题；本地命令改为大小写不敏感，允许纯界面本地命令在当前会话运行期间照常执行，并在无近期会话时为 `/resume` 显示提示。
+
 ## [1.2.1] - 2026-12-29
 
 ### 修复

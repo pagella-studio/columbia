@@ -1,12 +1,23 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "统一 Pagella 新版灰绿配色与菜单间距，支持 mord 预览选区右键/快捷键 Ask Columbia，合并发送与停止按钮，并修复独立窗口下切换模型与下拉菜单留在主屏的问题。",
+  "releaseNotes": "修复独立窗口下粘贴跑到 MD 编辑区、/ 与 $ 命令补全失效问题，并修复 /grill-me 询问面板与 /new 等本地命令的多项问题。",
   "changelog": [
+    {
+      "version": "1.2.2",
+      "date": "2026-12-29",
+      "summary": "修复独立窗口粘贴与斜杠命令补全，完善 /grill-me 面板与本地命令",
+      "items": [
+        { "tag": "fix", "text": "修复 Columbia 独立窗口下粘贴调用主窗口 document.execCommand 导致内容粘贴进 MD 编辑区的问题，并在 execCommand 失败时提供 Range 文本插入回退" },
+        { "tag": "fix", "text": "修复独立窗口下 / 与 $ 命令补全、芯片删除、光标定位及焦点恢复仍读取主窗口 Selection/Document 导致无法调出的问题" },
+        { "tag": "fix", "text": "/grill-me 询问面板兼容 { label / text / title } 选项对象与 Antigravity 单题 ask_question 结构，流式阶段显示“生成中…”并在发送失败时回滚回答与恢复草稿" },
+        { "tag": "fix", "text": "修复 /new 未刷新界面、本地命令大小写敏感、运行中无法调用纯界面本地命令，以及无近期会话时 /resume 无提示的问题" }
+      ]
+    },
     {
       "version": "1.2.1",
       "date": "2026-12-29",

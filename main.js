@@ -205,6 +205,47 @@
     try { current.cleanup(); } catch {}
   }
 
+  function insertPlainTextInto(inputEl, text) {
+    if (!inputEl || typeof text !== "string") return false;
+    const ownerDoc = getOwnerDoc(inputEl);
+    const ownerWin = getOwnerWin(inputEl);
+    let sel = ownerWin.getSelection?.() || null;
+    if (!sel || !sel.rangeCount || !inputEl.contains(sel.anchorNode)) {
+      inputEl.focus?.({ preventScroll: true });
+      sel = ownerWin.getSelection?.() || null;
+      if (sel) {
+        try {
+          const endRange = ownerDoc.createRange();
+          endRange.selectNodeContents(inputEl);
+          endRange.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(endRange);
+        } catch {}
+      }
+    }
+    let inserted = false;
+    try {
+      if (typeof ownerDoc.execCommand === "function") {
+        inserted = ownerDoc.execCommand("insertText", false, text);
+      }
+    } catch {}
+    if (!inserted && sel && sel.rangeCount > 0 && inputEl.contains(sel.anchorNode)) {
+      try {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const node = ownerDoc.createTextNode(text);
+        range.insertNode(node);
+        const nextRange = ownerDoc.createRange();
+        nextRange.setStartAfter(node);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        inserted = true;
+      } catch {}
+    }
+    return inserted;
+  }
+
   function getOwnerDoc(el) {
     return el?.ownerDocument || document;
   }
@@ -2491,7 +2532,10 @@ function sameQuestionList(a, b) {
 
   function extractAcpQuestions(update) {
     if (!update || update.name !== "ask_question") return [];
-    const rawList = update.rawInput?.questions ?? update.args?.questions;
+    const input = update.rawInput ?? update.args;
+    const rawList = Array.isArray(input?.questions)
+      ? input.questions
+      : (input && typeof input === "object" && input.question ? [input] : null);
     if (!Array.isArray(rawList)) return [];
     return rawList.map(normalizeQuestionItem).filter(Boolean).slice(0, 6);
   }
@@ -3608,7 +3652,15 @@ function sameQuestionList(a, b) {
     if (!raw || typeof raw !== "object") return null;
     const question = String(raw.question || "").trim();
     const options = Array.isArray(raw.options)
-      ? raw.options.map((item) => String(item ?? "").trim()).filter(Boolean).slice(0, 12)
+      ? raw.options
+          .map((item) => {
+            if (item && typeof item === "object") {
+              return String(item.label ?? item.text ?? item.title ?? "").trim();
+            }
+            return String(item ?? "").trim();
+          })
+          .filter(Boolean)
+          .slice(0, 12)
       : [];
     if (!question || options.length === 0) return null;
     return {
@@ -3655,7 +3707,7 @@ function sameQuestionList(a, b) {
     };
   }
 
-  function renderQuestionCardsHtml(messageId, questions, interactive, state, answers = null) {
+  function renderQuestionCardsHtml(messageId, questions, interactive, state, answers = null, pending = false) {
     if (!questions.length) return "";
     const msgState = (state && state[messageId]) || {};
     const disabledAttr = interactive ? "" : " disabled";
@@ -3699,7 +3751,7 @@ function sameQuestionList(a, b) {
     }
     const footer = interactive
       ? `<div class="columbia-q-footer"><button type="button" class="columbia-q-submit" data-q-action="submit" data-message-id="${escapeHtml(messageId)}"${hasAnswer ? "" : " disabled"}>提交选择</button></div>`
-      : `<div class="columbia-q-footer"><span class="columbia-q-done">已结束</span></div>`;
+      : `<div class="columbia-q-footer"><span class="columbia-q-done">${pending ? "生成中…" : "已结束"}</span></div>`;
     return `<div class="columbia-q-cards${interactive ? "" : " is-answered"}" data-q-message="${escapeHtml(messageId)}">${cards}${footer}</div>`;
   }
 
@@ -4372,9 +4424,11 @@ function sameQuestionList(a, b) {
 
     function placeCaretAtEnd(el) {
       try {
-        const sel = window.getSelection();
+        const ownerDoc = getOwnerDoc(el);
+        const ownerWin = getOwnerWin(el);
+        const sel = ownerWin.getSelection();
         if (!sel) return;
-        const range = document.createRange();
+        const range = ownerDoc.createRange();
         range.selectNodeContents(el);
         range.collapse(false);
         sel.removeAllRanges();
@@ -4383,12 +4437,13 @@ function sameQuestionList(a, b) {
     }
 
     function setComposerText(text) {
+      const ownerDoc = getOwnerDoc(inputEl);
       const chips = [...inputEl.querySelectorAll(".columbia-inline-chip")];
       inputEl.replaceChildren();
       for (const chip of chips) {
-        inputEl.append(chip, document.createTextNode(" "));
+        inputEl.append(chip, ownerDoc.createTextNode(" "));
       }
-      if (text) inputEl.append(document.createTextNode(String(text)));
+      if (text) inputEl.append(ownerDoc.createTextNode(String(text)));
       syncComposerEmpty();
     }
 
@@ -4414,14 +4469,16 @@ function sameQuestionList(a, b) {
     function insertInlineChip(context) {
       const chip = createInlineChipElement(context);
       if (!chip) return;
-      const space = document.createTextNode(" ");
-      const sel = window.getSelection();
+      const ownerDoc = getOwnerDoc(inputEl);
+      const ownerWin = getOwnerWin(inputEl);
+      const space = ownerDoc.createTextNode(" ");
+      const sel = ownerWin.getSelection();
       if (sel && sel.rangeCount > 0 && inputEl.contains(sel.anchorNode)) {
         const range = sel.getRangeAt(0);
         range.deleteContents();
         range.insertNode(space);
         range.insertNode(chip);
-        const nextRange = document.createRange();
+        const nextRange = ownerDoc.createRange();
         nextRange.setStartAfter(space);
         nextRange.collapse(true);
         sel.removeAllRanges();
@@ -4445,13 +4502,14 @@ function sameQuestionList(a, b) {
       const items = currentComposerContexts(session);
       if (lastRenderedContextSessionId !== sessionId) {
         lastRenderedContextSessionId = sessionId;
+        const ownerDoc = getOwnerDoc(inputEl);
         const text = getComposerText();
         inputEl.replaceChildren();
         for (const item of items) {
           const chip = createInlineChipElement(item);
-          if (chip) inputEl.append(chip, document.createTextNode(" "));
+          if (chip) inputEl.append(chip, ownerDoc.createTextNode(" "));
         }
-        if (text) inputEl.append(document.createTextNode(text));
+        if (text) inputEl.append(ownerDoc.createTextNode(text));
         syncComposerEmpty();
         return;
       }
@@ -4471,10 +4529,12 @@ function sameQuestionList(a, b) {
     }
 
     function scheduleComposerFocus() {
-      window.setTimeout(() => {
+      const ownerWin = getOwnerWin(inputEl);
+      ownerWin.setTimeout(() => {
         if (disposed) return;
         inputEl.focus({ preventScroll: true });
-        if (!window.getSelection()?.rangeCount || !inputEl.contains(window.getSelection().anchorNode)) {
+        const sel = ownerWin.getSelection();
+        if (!sel?.rangeCount || !inputEl.contains(sel.anchorNode)) {
           placeCaretAtEnd(inputEl);
         }
       }, 0);
@@ -5305,7 +5365,14 @@ function sameQuestionList(a, b) {
           !streaming &&
           !activeRuns.has(session.id);
         const questionCardsHtml = parsedQuestions.questions.length > 0 && (hasNativeQuestions ? message.status !== "running" : true)
-          ? renderQuestionCardsHtml(message.id, parsedQuestions.questions, canAnswerQuestions, questionDrafts, message.questionAnswers || null)
+          ? renderQuestionCardsHtml(
+              message.id,
+              parsedQuestions.questions,
+              canAnswerQuestions,
+              questionDrafts,
+              message.questionAnswers || null,
+              message.status === "running" || streaming
+            )
           : "";
         const permissionHtml = message.status === "running" && message.pendingPermission
           ? renderPermissionCardHtml(message.id, message.pendingPermission)
@@ -6152,16 +6219,24 @@ function sameQuestionList(a, b) {
         if (activeRuns.has(session.id)) stopRun(activeRuns.get(session.id));
         else api.notify("当前没有运行中的任务");
         updateComposerState();
-        return;
+        return false;
       }
-      if ((!rawValue && !attachedImages.length && !attachedFiles.length) || activeRuns.has(session.id)) return;
+      const uiLocalMatch = retry == null && rawValue.match(/^\/([\p{L}\p{N}_.-]+)$/u);
+      const uiLocalName = uiLocalMatch ? uiLocalMatch[1].toLowerCase() : "";
+      const isUiLocalCommand = Boolean(
+        uiLocalName &&
+        ["help", "skills", "status", "new", "resume", "permissions", "settings", "model"].includes(uiLocalName)
+      );
+      if ((!rawValue && !attachedImages.length && !attachedFiles.length) || (!isUiLocalCommand && activeRuns.has(session.id))) return false;
       const ctx = resolveWorkspaceContext(api);
       const scope = scopeOf(ctx);
       const provider = session.provider;
       const cfg = { ...settings.providers[provider] };
       const revision = ++sendRevision;
-      checkpointBusy = true;
-      updateComposerState();
+      if (!isUiLocalCommand) {
+        checkpointBusy = true;
+        updateComposerState();
+      }
       const valid = () => !disposed && revision === sendRevision && session === activeSession()
         && provider === session.provider && scopeOf(resolveWorkspaceContext(api)) === scope
         && JSON.stringify(cfg) === JSON.stringify(settings.providers[provider])
@@ -6169,7 +6244,7 @@ function sameQuestionList(a, b) {
         && (retry != null || JSON.stringify(currentComposerContexts(session).map((context) => [context.id, context.text])) === attachmentSignature);
       try {
         const command = await prepareCommand(value, provider, ctx);
-        if (!command || !valid()) return;
+        if (!command || !valid()) return false;
         if (!ctx.cwd) throw new Error("请先打开文稿目录或工作区，避免在应用安装目录运行");
         if (ctx.docPath && !isPathInside(ctx.docPath, ctx.cwd) && !ctx.snapshot?.isVirtual) {
           throw new Error("当前文稿不在工作区中，请切换工作区或关闭此文稿");
@@ -6277,10 +6352,12 @@ function sameQuestionList(a, b) {
         });
         persistSessions();
         if (shouldAutoName && !command.review) void generateSmartTitle(session.id, { content: value });
+        return true;
       } catch (error) {
         if (!disposed) api.notify(errorMessage(error));
+        return false;
       } finally {
-        checkpointBusy = false;
+        if (!isUiLocalCommand) checkpointBusy = false;
         if (!disposed) { updateComposerState(); queueRender(); }
       }
     }
@@ -6904,7 +6981,7 @@ function sameQuestionList(a, b) {
     }
 
     function getCaretTextInfo() {
-      const sel = window.getSelection();
+      const sel = getOwnerWin(inputEl).getSelection();
       if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
       const range = sel.getRangeAt(0);
       if (!inputEl.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) return null;
@@ -6926,9 +7003,9 @@ function sameQuestionList(a, b) {
         const text = node.nodeValue || "";
         const inserted = marker + choices[index].name + " ";
         node.nodeValue = text.slice(0, from) + inserted + text.slice(to);
-        const sel = window.getSelection();
+        const sel = getOwnerWin(inputEl).getSelection();
         if (sel) {
-          const range = document.createRange();
+          const range = getOwnerDoc(inputEl).createRange();
           range.setStart(node, from + inserted.length);
           range.collapse(true);
           sel.removeAllRanges();
@@ -6942,7 +7019,7 @@ function sameQuestionList(a, b) {
 
     function isCaretAtComposerStart(node, tokenFrom) {
       if ((node.nodeValue || "").slice(0, tokenFrom).trim()) return false;
-      const walker = document.createTreeWalker(inputEl, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      const walker = getOwnerDoc(inputEl).createTreeWalker(inputEl, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
       let cur = walker.nextNode();
       while (cur && cur !== node) {
         if (cur.nodeType === Node.ELEMENT_NODE && cur.classList.contains("columbia-inline-chip")) return false;
@@ -6999,19 +7076,20 @@ function sameQuestionList(a, b) {
         .sort((a,b) => Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)));
       if (!choices.length && query) return;
       menuToken = { marker, node, from, to };
-      const label = document.createElement("div");
+      const ownerDoc = getOwnerDoc(suggestions);
+      const label = ownerDoc.createElement("div");
       label.className = "columbia-commands-heading";
       label.textContent = providerLabel(provider) + (choices.length ? "  ·  ↑↓ 选择，Tab 补全，Esc 关闭" : "  ·  未发现本地技能");
       suggestions.append(label);
       choices.forEach((choice, index) => {
-        const row = document.createElement("button");
+        const row = ownerDoc.createElement("button");
         row.type = "button";
         row.id = suggestions.id + "-" + index;
         row.setAttribute("role", "option");
         row.tabIndex = -1;
         row.title = [choice.description, choice.path].filter(Boolean).join("\n");
         for (const text of [marker + choice.name, choice.description, choice.source]) {
-          const span = document.createElement("span");
+          const span = ownerDoc.createElement("span");
           span.textContent = text;
           row.appendChild(span);
         }
@@ -7060,24 +7138,31 @@ function sameQuestionList(a, b) {
     async function prepareCommand(value, provider, ctx) {
       const trimmed = value.trim();
       const firstSlash = trimmed.match(/^\/([\p{L}\p{N}_.-]+)(?=\s|$)/u);
-      const firstName = firstSlash?.[1];
-      if (firstName && localCommands(provider).some(c => c.name === firstName)) {
-        if (trimmed !== "/" + firstName) throw new Error("此快捷命令不接受参数，请单独发送 /" + firstName);
-        if (firstName === "review") return { review: true, text: "" };
+      const firstName = firstSlash?.[1]?.toLowerCase();
+      const matchedLocal = firstName ? localCommands(provider).find(c => c.name.toLowerCase() === firstName) : null;
+      if (matchedLocal) {
+        if (trimmed.toLowerCase() !== "/" + matchedLocal.name.toLowerCase()) throw new Error("此快捷命令不接受参数，请单独发送 /" + matchedLocal.name);
+        if (matchedLocal.name === "review") return { review: true, text: "" };
         closeSuggestions();
         clearComposer();
-        if (firstName === "help" || firstName === "skills") {
-          setComposerText(firstName === "skills" ? "$" : "/");
+        if (matchedLocal.name === "help" || matchedLocal.name === "skills") {
+          setComposerText(matchedLocal.name === "skills" ? "$" : "/");
           placeCaretAtEnd(inputEl);
           inputEl.focus();
           void suggest();
-        } else if (firstName === "new") {
-          if (activeSession()?.messages.length) createSession({provider});
-        } else if (firstName === "model") openModelMenu();
-        else if (firstName === "resume") recentTrigger.click();
-        else if (firstName === "permissions") permissionTrigger.click();
-        else if (firstName === "settings") api.ui.openSettings("settings");
-        else if (firstName === "status") {
+        } else if (matchedLocal.name === "new") {
+          if (activeSession()?.messages.length) {
+            createSession({ provider });
+            renderAll();
+          }
+          inputEl.focus();
+        } else if (matchedLocal.name === "model") openModelMenu();
+        else if (matchedLocal.name === "resume") {
+          if (recentTrigger.disabled) api.notify("暂无近期会话");
+          else recentTrigger.click();
+        } else if (matchedLocal.name === "permissions") permissionTrigger.click();
+        else if (matchedLocal.name === "settings") api.ui.openSettings("settings");
+        else if (matchedLocal.name === "status") {
           const cfg = settings.providers[provider];
           api.notify([providerLabel(provider), cfg.model, cfg.permission || cfg.mode, ctx.cwd || "未打开目录"].filter(Boolean).join(" · "));
         }
@@ -7167,7 +7252,7 @@ function sameQuestionList(a, b) {
 
     function handleInlineChipDeletion(event) {
       if (event.isComposing || (event.key !== "Backspace" && event.key !== "Delete")) return false;
-      const sel = window.getSelection();
+      const sel = getOwnerWin(inputEl).getSelection();
       if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
       const range = sel.getRangeAt(0);
       if (!inputEl.contains(range.startContainer)) return false;
@@ -7222,13 +7307,18 @@ function sameQuestionList(a, b) {
         : Array.from(event.clipboardData?.files || []).filter(Boolean);
       if (fallbackFiles.length) {
         event.preventDefault();
+        event.stopPropagation();
         addBrowserFiles(fallbackFiles);
         return;
       }
       const text = event.clipboardData?.getData("text/plain");
       if (typeof text !== "string") return;
       event.preventDefault();
-      document.execCommand("insertText", false, text);
+      event.stopPropagation();
+      insertPlainTextInto(inputEl, text);
+      syncContextsFromDom();
+      updateComposerState();
+      void suggest();
     });
 
     if (attachFileBtn) {
@@ -7517,10 +7607,16 @@ function sameQuestionList(a, b) {
         lines.push(`${prefix}${item.question}：${picked.join("、")}`);
       });
       if (!lines.length) return;
-      delete questionDrafts[messageId];
+      const savedDraft = questionDrafts[messageId];
       const answerText = lines.join("\n");
       const hasNative = Array.isArray(message.questions) && message.questions.length > 0;
       if (session.provider === "antigravity" && hasNative) {
+        const ctx = resolveWorkspaceContext(api);
+        if (!ctx.cwd) {
+          api.notify("请先打开文稿目录或工作区，避免在应用安装目录运行");
+          return;
+        }
+        delete questionDrafts[messageId];
         // Same-turn inline continuation: keep the answered card inside this
         // assistant message without spawning a new user chat bubble.
         const rounds = Array.isArray(message.questionRounds) ? [...message.questionRounds] : [];
@@ -7536,7 +7632,6 @@ function sameQuestionList(a, b) {
         delete message.questionAnswers;
         message.status = "running";
         message.error = "";
-        const ctx = resolveWorkspaceContext(api);
         const scope = scopeOf(ctx);
         const cfg = { ...settings.providers.antigravity };
         const userMsg = [...session.messages].reverse().find((item) => item.role === "user") || { scope, checkpoint: "empty" };
@@ -7562,9 +7657,16 @@ function sameQuestionList(a, b) {
         startAntigravityRun(run, session, answerText, buildReplayPrompt, { isQuestionContinuation: true });
         return;
       }
+      delete questionDrafts[messageId];
       message.questionAnswers = answers;
       persistSessions();
-      void handleSend(answerText);
+      void handleSend(answerText).then((started) => {
+        if (started || disposed) return;
+        if (message.questionAnswers === answers) delete message.questionAnswers;
+        if (savedDraft) questionDrafts[messageId] = savedDraft;
+        persistSessions();
+        queueRender();
+      });
     };
 
     bindMessagesDelegation(api, root, {

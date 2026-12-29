@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -1051,4 +1051,96 @@ test("openFloatingDropdown mounts and listens inside detached ownerDocument and 
     globalThis.document = prevDocument;
     globalThis.window = prevWindow;
   }
+});
+
+
+test("insertPlainTextInto uses input ownerDocument and ownerWindow instead of main window", () => {
+  const calls = [];
+  const insertedNodes = [];
+  const range = {
+    deleted: false,
+    deleteContents() { this.deleted = true; },
+    insertNode(node) { insertedNodes.push(node); },
+    setStartAfter() {},
+    collapse() {},
+    selectNodeContents() {},
+  };
+  const sel = {
+    rangeCount: 1,
+    anchorNode: { inside: true },
+    getRangeAt() { return range; },
+    removeAllRanges() {},
+    addRange() {},
+  };
+  const popupWin = {
+    getSelection() { return sel; },
+  };
+  const popupDoc = {
+    defaultView: popupWin,
+    execCommand(cmd, ui, val) {
+      calls.push({ where: "popup", cmd, ui, val });
+      return true;
+    },
+    createRange() { return range; },
+    createTextNode(text) { return { text }; },
+  };
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  globalThis.document = {
+    execCommand() { throw new Error("must not call main document.execCommand"); },
+  };
+  globalThis.window = {
+    getSelection() { throw new Error("must not call main window.getSelection"); },
+  };
+  try {
+    const inputEl = {
+      ownerDocument: popupDoc,
+      contains(node) { return Boolean(node && node.inside); },
+      focus() {},
+    };
+    assert.equal(plugin.insertPlainTextInto(inputEl, "hello"), true);
+    assert.deepEqual(calls, [{ where: "popup", cmd: "insertText", ui: false, val: "hello" }]);
+
+    // Fallback Range insertion when execCommand returns false
+    popupDoc.execCommand = () => false;
+    assert.equal(plugin.insertPlainTextInto(inputEl, "world"), true);
+    assert.equal(range.deleted, true);
+    assert.deepEqual(insertedNodes, [{ text: "world" }]);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+  }
+});
+
+
+test("question parser handles object options, single ACP payload, and pending streaming footer", () => {
+  const parsed = plugin.extractColumbiaQuestions([
+    "请确认方向：",
+    "```columbia-question",
+    JSON.stringify({
+      question: "采用哪种结构？",
+      multi: false,
+      options: [{ label: "(推荐) 三段式" }, { text: "问题-方法-结论" }, { title: "按时间线" }],
+    }),
+    "```",
+  ].join("\n"));
+  assert.equal(parsed.questions.length, 1);
+  assert.deepEqual(parsed.questions[0].options, ["(推荐) 三段式", "问题-方法-结论", "按时间线"]);
+
+  const acpSingle = plugin.extractAcpQuestions({
+    name: "ask_question",
+    rawInput: {
+      question: "目标受众？",
+      options: ["审稿人", { label: "课题组" }],
+    },
+  });
+  assert.equal(acpSingle.length, 1);
+  assert.deepEqual(acpSingle[0].options, ["审稿人", "课题组"]);
+
+  const pendingHtml = plugin.renderQuestionCardsHtml("m1", parsed.questions, false, {}, null, true);
+  assert.match(pendingHtml, /生成中…/);
+  assert.doesNotMatch(pendingHtml, /已结束/);
+
+  const doneHtml = plugin.renderQuestionCardsHtml("m1", parsed.questions, false, {}, null, false);
+  assert.match(doneHtml, /已结束/);
 });
