@@ -802,6 +802,76 @@ test("E2E mock host: Apply auto-locates paraphrased block, sets Columbia title, 
   }
 });
 
+test("E2E mock host: timeline examples retain independent view and applied state on refresh", async () => {
+  const original = "Original sentence.";
+  const first = "> [!EXAMPLE]\n> First revision.\n\n> [!EXAMPLE]\n> Alternative revision.";
+  const second = "> [!EXAMPLE]\n> Another revision.";
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: original,
+    selection: { from: 0, to: original.length, text: original },
+    storedSessions: [{
+      id: "s-example",
+      title: "Examples",
+      provider: "antigravity",
+      scope: "C:/ws",
+      messages: [{
+        id: "u-example",
+        role: "user",
+        content: "Revise the sentence",
+        contexts: [{
+          id: "ctx-example", kind: "selection", docId: "d1",
+          path: "C:/ws/4.3.md", from: 0, to: original.length, text: original,
+        }],
+      }, {
+        id: "a-example",
+        role: "assistant",
+        status: "done",
+        content: first + "\n\n" + second,
+        timelineBlocks: [
+          { id: "text:first", type: "text", text: first },
+          { id: "tool", type: "tool", key: "tool", kind: "read", name: "read", status: "done" },
+          { id: "text:second", type: "text", text: second },
+        ],
+      }],
+    }],
+  });
+  try {
+    env.mountUi();
+    await flushMicrotasks(30);
+    env.flushRaf(3);
+
+    const examples = () => env.container.querySelectorAll("[data-columbia-example]");
+    const applyBtns = () => env.container.querySelectorAll("[data-example-apply]");
+    assert.equal(examples().length, 3);
+    const ids = applyBtns().map((btn) => btn.dataset.exampleApply);
+    assert.equal(new Set(ids).size, 3, "examples in separate text blocks must have different IDs");
+
+    examples()[2].querySelector('[data-example-view="raw"]').dispatchEvent({ type: "click", bubbles: true });
+    applyBtns()[0].dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks(20);
+    assert.equal(env.reviews.length, 1);
+    assert.equal(env.reviews[0].proposed, "First revision.");
+
+    // A refresh while the editor review is pending replaces the original button.
+    env.emit("workspace:refresh");
+    await flushMicrotasks(15);
+    env.flushRaf(3);
+    assert.deepEqual(examples().map((example) => example.dataset.mode), ["preview", "preview", "raw"]);
+    assert.ok(applyBtns().every((btn) => !btn.classList.contains("is-applied")));
+
+    env.acceptReview(0);
+    env.emit("workspace:refresh");
+    await flushMicrotasks(15);
+    env.flushRaf(3);
+    assert.deepEqual(applyBtns().map((btn) => btn.dataset.exampleApply), ids);
+    assert.deepEqual(applyBtns().map((btn) => btn.classList.contains("is-applied")), [true, false, false]);
+    assert.deepEqual(examples().map((example) => example.dataset.mode), ["preview", "preview", "raw"]);
+    assert.equal(env.getDoc(), "First revision.");
+  } finally {
+    env.dispose();
+  }
+});
+
 test("E2E mock host: Ask Columbia in detached window blurs main editor, calls popup.focus(), and waits for hasFocus()", async () => {
   const env = mountColumbiaWithMockHost({
     docMarkdown: "主窗口文档内容。",

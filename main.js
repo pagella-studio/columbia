@@ -1180,12 +1180,15 @@
     }
 
     function renderExample(lines, index, replaceLines) {
-      const raw = options.rawExamples?.has(String(index));
-      const applied = options.appliedExamples?.has(String(index));
+      // Timeline text blocks are rendered independently; their local indexes
+      // must not share view or applied state with another block in the message.
+      const key = options.exampleBlockId ? `${options.exampleBlockId}:${index}` : String(index);
+      const raw = options.rawExamples?.has(key);
+      const applied = options.appliedExamples?.has(key);
       const applyBtnHtml = options.exampleViews
-        ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${index}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
+        ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${escapeHtml(key)}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
         : "";
-      return `<blockquote class="columbia-example" data-columbia-example="${index}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}>
+      return `<blockquote class="columbia-example" data-columbia-example="${escapeHtml(key)}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}>
         <div class="columbia-example-switch" role="group" aria-label="Example view">
           <button type="button" data-example-view="preview" aria-pressed="${!raw}">Preview</button>
           <button type="button" data-example-view="raw" aria-pressed="${Boolean(raw)}">Raw</button>
@@ -2450,7 +2453,7 @@ function sameQuestionList(a, b) {
           : extractColumbiaQuestions(sourceText);
         const parsedApply = extractColumbiaApplyRequests(parsed.content);
         const mdHtml = parsedApply.content
-          ? (renderTextMd ? renderTextMd(parsedApply.content, isActiveText && activeTextStreaming) : escapeHtml(parsedApply.content))
+          ? (renderTextMd ? renderTextMd(parsedApply.content, isActiveText && activeTextStreaming, node.id) : escapeHtml(parsedApply.content))
           : "";
         const inlineQuestionCards = !hasNativeQuestions && parsed.questions.length > 0
           ? renderQuestionCardsHtml(
@@ -4996,7 +4999,7 @@ function sameQuestionList(a, b) {
     const composerContexts = new Map();
     const composerImages = new Map();
     const composerFiles = new Map();
-    const acceptedExampleKeys = new Set();
+    const acceptedExamplesByMessage = new Map();
     const cleanups = [];
     if (topChromeEl) {
       let topHideTimer = null;
@@ -6449,13 +6452,9 @@ function sameQuestionList(a, b) {
         if (!appliedExamplesByMessage.has(id)) appliedExamplesByMessage.set(id, new Set());
         appliedExamplesByMessage.get(id).add(btn.dataset.exampleApply);
       }
-      for (const key of acceptedExampleKeys) {
-        const sep = key.lastIndexOf(":");
-        if (sep <= 0) continue;
-        const msgId = key.slice(0, sep);
-        const exIdx = key.slice(sep + 1);
+      for (const [msgId, keys] of acceptedExamplesByMessage) {
         if (!appliedExamplesByMessage.has(msgId)) appliedExamplesByMessage.set(msgId, new Set());
-        appliedExamplesByMessage.get(msgId).add(exIdx);
+        for (const key of keys) appliedExamplesByMessage.get(msgId).add(key);
       }
       const workflowChoices = new Map();
       for (const block of messagesEl.querySelectorAll("[data-workflow-choice]")) {
@@ -6628,8 +6627,9 @@ function sameQuestionList(a, b) {
             messageAnswers: message.questionAnswers || null,
             hasNativeQuestions,
             renderThoughtMarkdown: (raw, isLive) => renderMarkdown(raw, { streaming: isLive }),
-            renderTextMarkdown: (raw, isLive) => renderMarkdown(raw, {
+            renderTextMarkdown: (raw, isLive, blockId) => renderMarkdown(raw, {
               streaming: isLive,
+              exampleBlockId: blockId,
               exampleViews: !isLive && message.status !== "running",
               rawExamples: rawExamplesByMessage.get(message.id),
               appliedExamples: appliedExamplesByMessage.get(message.id),
@@ -9029,7 +9029,7 @@ function sameQuestionList(a, b) {
         api.notify("无法唯一打开会话选区所在的文档，请先打开原文档");
         return;
       }
-      const exampleIdx = String(btnEl?.dataset?.exampleApply ?? "");
+      const exampleKey = String(btnEl?.dataset?.exampleApply ?? "");
       const assistantMsg = session.messages[msgIdx];
       const hintText = assistantMsg ? String(assistantMsg.content || "") : "";
       const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText, replaceLines);
@@ -9053,7 +9053,10 @@ function sameQuestionList(a, b) {
         diffHtml,
         onDecision: (accepted) => {
           if (accepted === true) {
-            if (exampleIdx) acceptedExampleKeys.add(`${messageId}:${exampleIdx}`);
+            if (exampleKey) {
+              if (!acceptedExamplesByMessage.has(messageId)) acceptedExamplesByMessage.set(messageId, new Set());
+              acceptedExamplesByMessage.get(messageId).add(exampleKey);
+            }
             if (btnEl && btnEl.isConnected) {
               btnEl.classList.add("is-applied");
               btnEl.textContent = "已应用";
