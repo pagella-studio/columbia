@@ -1,12 +1,23 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "修复 /grill-me 最终问答提交后续答阶段缺少明确运行中提示的问题。",
+  "releaseNotes": "重构 Columbia 回复流为对齐 AGY Desktop 的无外框串联线性时间流（思考 → 正文 → 工具工作 → 询问卡片 → 思考 → 工具工作 → 正文），支持实时自动展开与完成自动折叠、连续工具自动聚合、提交问答后无缝衔接实时“正在思考 (N 秒)”块，并兼容旧会话历史。",
   "changelog": [
+    {
+      "version": "1.3.0",
+      "date": "2026-12-29",
+      "summary": "AGY Desktop 风格串联线性时间流重构",
+      "items": [
+        { "tag": "feat", "text": "新增 timelineBlocks 串联时间流模型：思考、正文、工具工作与询问卡片严格按实际发生顺序交错排布（覆盖 Antigravity / Codex / DeepSeek Harness 三大后端），旧会话自动回退兼容渲染" },
+        { "tag": "ui", "text": "采用无外框极简时间流风格：思考实时自动展开“正在思考 (N 秒) ⌄”，完成后自动折成单行“思考了 N 秒 ›”；连续工具自动聚合折叠（单步直接简洁展示、失败项默认展开高亮）；ACP plan 固定置顶" },
+        { "tag": "ui", "text": "询问卡片仿照 AGY Desktop 保留轻量圆角描边并原位展示“问题 + 已选答案”，可点击展开完整选项；提交后立刻在卡片下方衔接实时“正在思考 (N 秒)”块，收到首个事件后无缝合并或清理" },
+        { "tag": "ui", "text": "新时间流下移除消息头多余的“运行中”文字，保持界面清爽（出错与已停止仍保留提示）；保留用户手动展开/折叠状态" }
+      ]
+    },
     {
       "version": "1.2.3",
       "date": "2026-12-29",

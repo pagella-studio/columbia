@@ -1691,6 +1691,7 @@ function sameQuestionList(a, b) {
         workflowSteps: Array.isArray(m.workflowSteps) ? normalizePersistedWorkflowSteps(m.workflowSteps) : undefined,
         workflowPlan: normalizeWorkflowPlan(m.workflowPlan),
         workflowDurationMs: Number.isFinite(Number(m.workflowDurationMs)) && Number(m.workflowDurationMs) > 0 ? Math.round(Number(m.workflowDurationMs)) : undefined,
+        timelineBlocks: Array.isArray(m.timelineBlocks) ? normalizeTimelineBlocks(m.timelineBlocks) : undefined,
         thought: typeof m.thought === "string" && m.thought ? m.thought.slice(0, 24000) : undefined,
         thoughtDurationMs: Number.isFinite(Number(m.thoughtDurationMs)) && Number(m.thoughtDurationMs) > 0 ? Math.round(Number(m.thoughtDurationMs)) : undefined,
         questions: Array.isArray(m.questions) ? m.questions.map(normalizeQuestionItem).filter(Boolean).slice(0, 6) : undefined,
@@ -2003,6 +2004,9 @@ function sameQuestionList(a, b) {
     if ((step.status === "done" || step.status === "error") && step.startedAt && !step.durationMs) {
       step.durationMs = Math.max(50, now - step.startedAt);
     }
+    if (Array.isArray(assistant.timelineBlocks)) {
+      appendTimelineTool(assistant, key, patch, now);
+    }
   }
 
   function appendWorkflowThought(assistant, text, groupId = "") {
@@ -2025,6 +2029,9 @@ function sameQuestionList(a, b) {
       });
       if (assistant.workflowSteps.length > WORKFLOW_MAX_STEPS) assistant.workflowSteps.shift();
     }
+    if (Array.isArray(assistant.timelineBlocks)) {
+      appendTimelineThought(assistant, text, groupId, now);
+    }
   }
 
   function finishWorkflowThoughts(assistant, now = Date.now()) {
@@ -2034,6 +2041,418 @@ function sameQuestionList(a, b) {
         step.durationMs = Math.max(100, now - step.startedAt);
       }
     }
+  }
+
+  const TIMELINE_MAX_BLOCKS = 240;
+
+  function ensureTimelineBlocks(assistant) {
+    if (!Array.isArray(assistant.timelineBlocks)) assistant.timelineBlocks = [];
+    return assistant.timelineBlocks;
+  }
+
+  function sealTimelineOpenBlocks(assistant, now = Date.now(), options = {}) {
+    if (!assistant || !Array.isArray(assistant.timelineBlocks)) return;
+    const removeEmptyWaiting = Boolean(options && options.removeEmptyWaiting);
+    for (let i = assistant.timelineBlocks.length - 1; i >= 0; i--) {
+      const block = assistant.timelineBlocks[i];
+      if (!block) continue;
+      if (block.type === "thought" && !block.sealed) {
+        if (removeEmptyWaiting && block.waiting && !String(block.text || "").trim()) {
+          assistant.timelineBlocks.splice(i, 1);
+          continue;
+        }
+        block.sealed = true;
+        block.waiting = false;
+        if (block.startedAt && !block.durationMs) {
+          block.durationMs = Math.max(100, now - block.startedAt);
+        }
+      } else if (block.type === "text" && !block.sealed) {
+        block.sealed = true;
+      }
+    }
+  }
+
+  function appendTimelineThought(assistant, text, groupId = "", now = Date.now()) {
+    if (!assistant || !text) return;
+    const blocks = ensureTimelineBlocks(assistant);
+    const last = blocks.at(-1);
+    if (last && last.type === "thought" && !last.sealed && last.waiting && !String(last.text || "").trim()) {
+      last.waiting = false;
+      last.text = String(text).slice(0, 24000);
+      if (groupId) last.groupId = groupId;
+      if (!last.startedAt) last.startedAt = now;
+      return;
+    }
+    const sameGroup = last && last.type === "thought" && !last.sealed
+      && ((!groupId && !last.groupId) || (groupId && last.groupId === groupId));
+    if (sameGroup) {
+      last.text = (last.text + text).slice(0, 24000);
+      if (!last.startedAt) last.startedAt = now;
+      return;
+    }
+    sealTimelineOpenBlocks(assistant, now, { removeEmptyWaiting: true });
+    blocks.push({
+      id: uid("tl"),
+      type: "thought",
+      text: String(text).slice(0, 24000),
+      ...(groupId ? { groupId } : {}),
+      startedAt: now,
+    });
+    if (blocks.length > TIMELINE_MAX_BLOCKS) blocks.shift();
+  }
+
+  function appendTimelineWaitingThought(assistant, now = Date.now()) {
+    if (!assistant) return;
+    const blocks = ensureTimelineBlocks(assistant);
+    sealTimelineOpenBlocks(assistant, now, { removeEmptyWaiting: true });
+    blocks.push({
+      id: uid("tl"),
+      type: "thought",
+      text: "",
+      waiting: true,
+      startedAt: now,
+    });
+    if (blocks.length > TIMELINE_MAX_BLOCKS) blocks.shift();
+  }
+
+  function appendTimelineTool(assistant, key, patch, now = Date.now()) {
+    if (!assistant) return;
+    const blocks = ensureTimelineBlocks(assistant);
+    let block = blocks.find((item) => item.type === "tool" && item.key === key);
+    if (!block) {
+      sealTimelineOpenBlocks(assistant, now, { removeEmptyWaiting: true });
+      block = {
+        id: uid("tl"),
+        type: "tool",
+        key,
+        name: "tool",
+        kind: "other",
+        status: "running",
+        summary: "",
+        startedAt: now,
+      };
+      blocks.push(block);
+      if (blocks.length > TIMELINE_MAX_BLOCKS) blocks.shift();
+    }
+    const cleanPatch = { ...patch };
+    if (cleanPatch.inputSummary != null) cleanPatch.inputSummary = clipWorkflowText(cleanPatch.inputSummary, WORKFLOW_DETAIL_MAX_LEN);
+    if (cleanPatch.outputSummary != null) cleanPatch.outputSummary = clipWorkflowText(cleanPatch.outputSummary, WORKFLOW_DETAIL_MAX_LEN);
+    if (cleanPatch.error != null) cleanPatch.error = clipWorkflowText(cleanPatch.error, WORKFLOW_DETAIL_MAX_LEN);
+    if (cleanPatch.detail != null) cleanPatch.detail = clipWorkflowText(cleanPatch.detail, 280);
+    if (cleanPatch.summary != null) cleanPatch.summary = clipWorkflowText(cleanPatch.summary, 280);
+    Object.assign(block, cleanPatch);
+    block.kind = workflowToolKind(block);
+    if ((block.status === "done" || block.status === "error") && block.startedAt && !block.durationMs) {
+      block.durationMs = Math.max(50, now - block.startedAt);
+    }
+  }
+
+  function appendTimelineText(assistant, delta, mode = "delta", now = Date.now()) {
+    if (!assistant || !delta) return null;
+    const blocks = ensureTimelineBlocks(assistant);
+    const last = blocks.at(-1);
+    if (mode === "delta" && last && last.type === "text" && !last.sealed) {
+      last.text = String(last.text || "") + delta;
+      return { block: last, created: false };
+    }
+    sealTimelineOpenBlocks(assistant, now, { removeEmptyWaiting: true });
+    const block = {
+      id: uid("tl"),
+      type: "text",
+      text: String(delta),
+      startedAt: now,
+    };
+    blocks.push(block);
+    if (blocks.length > TIMELINE_MAX_BLOCKS) blocks.shift();
+    return { block, created: true };
+  }
+
+  function appendTimelineQuestion(assistant, questions, answers, toolCallIds = [], now = Date.now()) {
+    if (!assistant || !Array.isArray(questions) || !questions.length) return null;
+    const blocks = ensureTimelineBlocks(assistant);
+    sealTimelineOpenBlocks(assistant, now, { removeEmptyWaiting: true });
+    const block = {
+      id: uid("tl"),
+      type: "question",
+      questions: questions.map(normalizeQuestionItem).filter(Boolean).slice(0, 6),
+      answers: normalizeQuestionAnswers(answers) || [],
+      ...(Array.isArray(toolCallIds) && toolCallIds.length ? { toolCallIds: toolCallIds.map(String) } : {}),
+      startedAt: now,
+    };
+    blocks.push(block);
+    if (blocks.length > TIMELINE_MAX_BLOCKS) blocks.shift();
+    return block;
+  }
+
+  function normalizeTimelineBlocks(raw) {
+    if (!Array.isArray(raw)) return undefined;
+    const out = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "thought") {
+        const text = String(item.text || "").slice(0, 24000);
+        if (!text.trim()) continue;
+        out.push({
+          id: typeof item.id === "string" && item.id ? item.id : uid("tl"),
+          type: "thought",
+          text,
+          ...(typeof item.groupId === "string" && item.groupId ? { groupId: item.groupId } : {}),
+          ...(Number.isFinite(Number(item.startedAt)) ? { startedAt: Number(item.startedAt) } : {}),
+          ...(Number.isFinite(Number(item.durationMs)) && Number(item.durationMs) > 0 ? { durationMs: Math.round(Number(item.durationMs)) } : {}),
+          sealed: true,
+        });
+      } else if (item.type === "tool") {
+        const normalized = normalizePersistedWorkflowSteps([{ ...item, type: "tool" }]);
+        if (normalized && normalized.length) {
+          const tool = normalized[0];
+          out.push({
+            ...tool,
+            id: typeof item.id === "string" && item.id ? item.id : tool.id,
+            type: "tool",
+            ...(typeof item.key === "string" && item.key ? { key: item.key } : {}),
+          });
+        }
+      } else if (item.type === "text") {
+        const text = String(item.text || "");
+        if (!text) continue;
+        out.push({
+          id: typeof item.id === "string" && item.id ? item.id : uid("tl"),
+          type: "text",
+          text,
+          ...(Number.isFinite(Number(item.startedAt)) ? { startedAt: Number(item.startedAt) } : {}),
+          sealed: true,
+        });
+      } else if (item.type === "question") {
+        const questions = Array.isArray(item.questions) ? item.questions.map(normalizeQuestionItem).filter(Boolean).slice(0, 6) : [];
+        if (!questions.length) continue;
+        out.push({
+          id: typeof item.id === "string" && item.id ? item.id : uid("tl"),
+          type: "question",
+          questions,
+          answers: normalizeQuestionAnswers(item.answers) || [],
+          ...(Array.isArray(item.toolCallIds) && item.toolCallIds.length ? { toolCallIds: item.toolCallIds.map(String) } : {}),
+          ...(Number.isFinite(Number(item.startedAt)) ? { startedAt: Number(item.startedAt) } : {}),
+        });
+      }
+      if (out.length > TIMELINE_MAX_BLOCKS) out.shift();
+    }
+    return out.length ? out : undefined;
+  }
+
+  function groupTimelineBlocks(blocks) {
+    const out = [];
+    for (const block of blocks || []) {
+      if (!block) continue;
+      if (block.type !== "tool") {
+        out.push(block);
+        continue;
+      }
+      const prev = out.at(-1);
+      if (prev && prev.type === "tool") {
+        out[out.length - 1] = {
+          type: "tool_group",
+          id: prev.id,
+          items: [prev, block],
+          durationMs: (prev.durationMs || 0) + (block.durationMs || 0),
+        };
+      } else if (prev && prev.type === "tool_group") {
+        prev.items.push(block);
+        prev.durationMs = (prev.durationMs || 0) + (block.durationMs || 0);
+      } else {
+        out.push(block);
+      }
+    }
+    return out;
+  }
+
+  function formatTimelineThoughtHeader(block, isLive) {
+    if (isLive) {
+      const start = Number(block.startedAt) || Date.now();
+      const secs = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      return `正在思考 (<span class="columbia-tl-timer" data-tl-started-at="${start}">${secs}</span> 秒)`;
+    }
+    const ms = Number(block.durationMs);
+    if (Number.isFinite(ms) && ms >= 1000) {
+      return `思考了 ${Math.max(1, Math.round(ms / 1000))} 秒`;
+    }
+    if (Number.isFinite(ms) && ms > 0) {
+      return `思考了 ${(ms / 1000).toFixed(1)} 秒`;
+    }
+    return "思考过程";
+  }
+
+  function summarizeTimelineToolGroup(items, running) {
+    let active = 0;
+    let errors = 0;
+    let reads = 0;
+    let searches = 0;
+    let edits = 0;
+    let cmds = 0;
+    let other = 0;
+    let lastActiveLabel = "";
+    for (const item of items) {
+      const kind = workflowToolKind(item);
+      const status = item.status === "error" ? "error" : (item.status === "done" ? "done" : (running ? "running" : "incomplete"));
+      if (status === "error") errors++;
+      else if (status === "running") {
+        active++;
+        const paths = Array.isArray(item.paths) ? item.paths.filter((p) => typeof p === "string" && p) : [];
+        const target = paths.length === 1 ? workflowShortPath(paths[0]) : String(item.detail || item.summary || "").slice(0, 44);
+        const verb = workflowToolLabel(kind, "running", item.name);
+        lastActiveLabel = target ? `${verb} ${target}` : verb;
+      } else if (kind === "read") reads++;
+      else if (kind === "search") searches++;
+      else if (kind === "edit") edits++;
+      else if (kind === "execute") cmds++;
+      else other++;
+    }
+    if (active > 0 && lastActiveLabel) return { label: lastActiveLabel, errors, active };
+    const parts = [
+      reads && `读取 ${reads} 个文件`,
+      searches && `搜索 ${searches} 次`,
+      edits && `编辑 ${edits} 个文件`,
+      cmds && `运行 ${cmds} 条命令`,
+      other && `${other} 项操作`,
+    ].filter(Boolean);
+    const label = parts.length ? `已${parts.join(" · ")}` : `${items.length} 项操作`;
+    return { label, errors, active };
+  }
+
+  function renderTimelineQuestionCardHtml(blockId, questions, answers) {
+    const list = Array.isArray(questions) ? questions : [];
+    if (!list.length) return "";
+    const ansList = Array.isArray(answers) ? answers : [];
+    const countLabel = list.length === 1 ? "1 个问题" : `${list.length} 个问题`;
+    const previewRows = list.map((item, qIdx) => {
+      const qState = ansList[qIdx] || {};
+      const picked = (qState.selected || []).map((idx) => item.options[idx]).filter(Boolean);
+      const other = String(qState.other || "").trim();
+      if (other) picked.push(other);
+      const answerText = picked.join("、") || "（未选择）";
+      return `<div class="columbia-tl-q-row">
+        <div class="columbia-tl-q-prompt">${escapeHtml(item.question)}</div>
+        <div class="columbia-tl-q-answer">${escapeHtml(answerText)}</div>
+      </div>`;
+    }).join("");
+    const detailRows = list.map((item, qIdx) => {
+      const qState = ansList[qIdx] || {};
+      const selectedSet = new Set(qState.selected || []);
+      const optsHtml = item.options.map((opt, oIdx) => {
+        const active = selectedSet.has(oIdx);
+        return `<div class="columbia-tl-q-opt${active ? " is-selected" : ""}"><span class="columbia-q-check" aria-hidden="true">${active ? ICON_CHECK : ""}</span><span>${escapeHtml(opt)}</span></div>`;
+      }).join("");
+      const other = String(qState.other || "").trim();
+      return `<div class="columbia-tl-q-detail-item">
+        <div class="columbia-tl-q-prompt">${escapeHtml(item.question)}</div>
+        <div class="columbia-tl-q-opts">${optsHtml}</div>
+        ${other ? `<div class="columbia-q-other-summary">自定义：${escapeHtml(other)}</div>` : ""}
+      </div>`;
+    }).join("");
+    const qIcon = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.4"/><path d="M6.4 6.2a1.7 1.7 0 1 1 2.6 1.4c-.5.3-.9.7-.9 1.3M8 11.2h.01"/></svg>`;
+    return `<details class="columbia-tl-question" data-wf-item="tlq:${escapeHtml(blockId)}">
+      <summary class="columbia-tl-q-summary">
+        <div class="columbia-tl-q-head">${qIcon}<span>${countLabel}</span></div>
+        ${previewRows}
+      </summary>
+      <div class="columbia-tl-q-body">${detailRows}</div>
+    </details>`;
+  }
+
+  function timelineOpenAttrs(key, choiceMap, defaultOpen) {
+    const choice = choiceMap && choiceMap.get(key);
+    if (choice === "open") return ` data-tl-node="${escapeHtml(key)}" data-tl-choice="open" open`;
+    if (choice === "closed") return ` data-tl-node="${escapeHtml(key)}" data-tl-choice="closed"`;
+    return ` data-tl-node="${escapeHtml(key)}"${defaultOpen ? " open" : ""}`;
+  }
+
+  function renderTimelineBlocksHtml(message, opts = {}) {
+    const rawBlocks = Array.isArray(message.timelineBlocks) ? message.timelineBlocks : [];
+    const running = message.status === "running";
+    const grouped = groupTimelineBlocks(rawBlocks);
+    const openItems = opts.openItems instanceof Set ? opts.openItems : null;
+    const tlChoices = opts.tlChoices instanceof Map ? opts.tlChoices : null;
+    const allKnownQuestions = Array.isArray(opts.allKnownQuestions) ? opts.allKnownQuestions : [];
+    const renderThoughtMd = typeof opts.renderThoughtMarkdown === "function" ? opts.renderThoughtMarkdown : null;
+    const renderTextMd = typeof opts.renderTextMarkdown === "function" ? opts.renderTextMarkdown : null;
+    const activeTextBlockId = opts.activeTextBlockId || "";
+    const activeTextStreaming = Boolean(opts.activeTextStreaming);
+    const activeThoughtDisplay = opts.activeThoughtDisplay;
+    const activeTextDisplay = opts.activeTextDisplay;
+    const canAnswerQuestions = Boolean(opts.canAnswerQuestions);
+    const questionDraftsState = opts.questionDraftsState || null;
+    const messageAnswers = opts.messageAnswers || null;
+    const hasNativeQuestions = Boolean(opts.hasNativeQuestions);
+
+    const planHtml = message.workflowPlan && Array.isArray(message.workflowPlan.entries) && message.workflowPlan.entries.length
+      ? `<div class="columbia-tl-plan">${renderWorkflowPlanHtml(message.workflowPlan)}</div>`
+      : "";
+
+    const bodyParts = grouped.map((node, idx) => {
+      const isLast = idx === grouped.length - 1;
+      if (node.type === "thought") {
+        const isLive = running && isLast && !node.sealed;
+        const rawText = isLive && typeof activeThoughtDisplay === "string" && !node.waiting
+          ? activeThoughtDisplay
+          : String(node.text || "");
+        const headerHtml = formatTimelineThoughtHeader(node, isLive);
+        const bodyHtml = node.waiting && !rawText.trim()
+          ? `<div class="columbia-tl-waiting"><span></span><span></span><span></span><em>正在等待回复…</em></div>`
+          : (renderThoughtMd ? renderThoughtMd(rawText, isLive) : escapeHtml(rawText).replace(/\n/g, "<br>"));
+        const nodeKey = `thought:${node.id}`;
+        const openAttrs = timelineOpenAttrs(nodeKey, tlChoices, isLive);
+        return `<details class="columbia-tl-thought${isLive ? " is-streaming" : ""}"${openAttrs}>
+          <summary class="columbia-tl-summary">${headerHtml}</summary>
+          <div class="columbia-thought-body${isLive && !node.waiting ? " is-streaming" : ""}">${bodyHtml}${isLive && !node.waiting && rawText ? `<span class="columbia-stream-caret" aria-hidden="true"></span>` : ""}</div>
+        </details>`;
+      }
+      if (node.type === "tool") {
+        return `<ul class="columbia-tl-single-tool">${renderWorkflowToolRow(node, running, openItems, false)}</ul>`;
+      }
+      if (node.type === "tool_group") {
+        const summary = summarizeTimelineToolGroup(node.items, running);
+        const isLive = running && summary.active > 0;
+        const groupKey = `tlgroup:${node.id}`;
+        const defaultOpen = isLive || summary.errors > 0;
+        const openAttrs = timelineOpenAttrs(groupKey, tlChoices, defaultOpen);
+        const errorBadge = summary.errors > 0 ? `<span class="columbia-wf-badge is-error">${summary.errors} 项失败</span>` : "";
+        const dur = !isLive && node.durationMs > 0 ? `<span class="columbia-wf-dur">${escapeHtml(formatWorkflowDuration(node.durationMs, true))}</span>` : "";
+        const childrenHtml = node.items.map((child) => renderWorkflowToolRow(child, running, openItems, true)).join("");
+        return `<details class="columbia-tl-tool-group${isLive ? " is-streaming" : ""}"${openAttrs}>
+          <summary class="columbia-tl-summary"><span>${escapeHtml(summary.label)}</span>${errorBadge}${dur}</summary>
+          <ul class="columbia-wf-sublist">${childrenHtml}</ul>
+        </details>`;
+      }
+      if (node.type === "question") {
+        return renderTimelineQuestionCardHtml(node.id, node.questions, node.answers);
+      }
+      if (node.type === "text") {
+        const isActiveText = node.id === activeTextBlockId;
+        const sourceText = isActiveText && activeTextStreaming && typeof activeTextDisplay === "string"
+          ? activeTextDisplay
+          : String(node.text || "");
+        const parsed = allKnownQuestions.length > 0
+          ? { content: stripAcpQuestionEcho(sourceText, allKnownQuestions), questions: [], pending: false }
+          : extractColumbiaQuestions(sourceText);
+        const mdHtml = parsed.content
+          ? (renderTextMd ? renderTextMd(parsed.content, isActiveText && activeTextStreaming) : escapeHtml(parsed.content))
+          : "";
+        const inlineQuestionCards = !hasNativeQuestions && parsed.questions.length > 0
+          ? renderQuestionCardsHtml(
+              message.id,
+              parsed.questions,
+              canAnswerQuestions,
+              questionDraftsState,
+              messageAnswers,
+              running || activeTextStreaming
+            )
+          : "";
+        const pendingDots = parsed.pending ? thinkingMarkup("正在生成选项…") : "";
+        return `${mdHtml ? `<div class="columbia-msg-content columbia-tl-text${isActiveText && activeTextStreaming ? " is-streaming" : ""}" data-tl-block-id="${escapeHtml(node.id)}"${isActiveText ? ' data-tl-active-text="1"' : ""}>${mdHtml}</div>` : ""}${pendingDots}${inlineQuestionCards}`;
+      }
+      return "";
+    }).join("");
+
+    return `${planHtml}<div class="columbia-tl-stream">${bodyParts}</div>`;
   }
 
   function workflowToolKind(tool) {
@@ -3973,10 +4392,17 @@ function sameQuestionList(a, b) {
     const activeRuns = new Map();
     const streamTypewriters = new Map();
     const thoughtTypewriters = new Map();
+    let renderingMessages = false;
+    messagesEl.addEventListener("toggle", (event) => {
+      if (renderingMessages) return;
+      const details = event.target;
+      if (!details || details.tagName !== "DETAILS" || !details.dataset?.tlNode) return;
+      details.dataset.tlChoice = details.open ? "open" : "closed";
+    }, true);
     let workflowElapsedTimer = null;
 
     function syncWorkflowElapsedTimer() {
-      const nodes = messagesEl.querySelectorAll("[data-wf-started-at]");
+      const nodes = messagesEl.querySelectorAll("[data-wf-started-at], [data-tl-started-at]");
       if (!nodes.length || disposed) {
         if (workflowElapsedTimer) { clearInterval(workflowElapsedTimer); workflowElapsedTimer = null; }
         return;
@@ -3984,13 +4410,20 @@ function sameQuestionList(a, b) {
       if (workflowElapsedTimer) return;
       workflowElapsedTimer = setInterval(() => {
         if (disposed) { clearInterval(workflowElapsedTimer); workflowElapsedTimer = null; return; }
-        const live = messagesEl.querySelectorAll("[data-wf-started-at]");
-        if (!live.length) { clearInterval(workflowElapsedTimer); workflowElapsedTimer = null; return; }
+        const liveWf = messagesEl.querySelectorAll("[data-wf-started-at]");
+        const liveTl = messagesEl.querySelectorAll("[data-tl-started-at]");
+        if (!liveWf.length && !liveTl.length) { clearInterval(workflowElapsedTimer); workflowElapsedTimer = null; return; }
         const now = Date.now();
-        for (const el of live) {
+        for (const el of liveWf) {
           const start = Number(el.dataset.wfStartedAt);
           if (Number.isFinite(start) && start > 0) {
             el.textContent = formatWorkflowDuration(Math.max(100, now - start), true);
+          }
+        }
+        for (const el of liveTl) {
+          const start = Number(el.dataset.tlStartedAt);
+          if (Number.isFinite(start) && start > 0) {
+            el.textContent = String(Math.max(0, Math.floor((now - start) / 1000)));
           }
         }
       }, 200);
@@ -4647,8 +5080,15 @@ function sameQuestionList(a, b) {
       if (disposed || activeSessionId !== typewriter.sessionId) return;
       const wrapper = Array.from(messagesEl.querySelectorAll(".columbia-msg-assistant"))
         .find((node) => node.dataset.messageId === typewriter.message.id);
-      const contentEl = wrapper && wrapper.querySelector(".columbia-msg-content");
-      if (!contentEl) return;
+      if (!wrapper) return;
+      const hasTimeline = Array.isArray(typewriter.message.timelineBlocks) && typewriter.message.timelineBlocks.length > 0;
+      const contentEl = hasTimeline
+        ? wrapper.querySelector('.columbia-tl-text[data-tl-active-text="1"]')
+        : wrapper.querySelector(".columbia-msg-content");
+      if (!contentEl) {
+        if (hasTimeline) queueRender();
+        return;
+      }
       const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 100;
       contentEl.classList.add("is-streaming");
       const allKnownQuestions = [
@@ -4662,7 +5102,7 @@ function sameQuestionList(a, b) {
         ? renderMarkdown(streamText)
         : thinkingMarkup();
       if (streamText) {
-        const caret = document.createElement("span");
+        const caret = getOwnerDoc(contentEl).createElement("span");
         caret.className = "columbia-stream-caret";
         caret.setAttribute("aria-hidden", "true");
         let targetEl = contentEl.lastElementChild;
@@ -4693,7 +5133,18 @@ function sameQuestionList(a, b) {
       const dt = typewriter.lastTs ? Math.min(100, now - typewriter.lastTs) : 16;
       typewriter.lastTs = now;
       if (typewriter.targetDirty) {
-        typewriter.targetChars = Array.from(typewriter.message.content || "");
+        if (Array.isArray(typewriter.message.timelineBlocks) && typewriter.message.timelineBlocks.length > 0) {
+          const lastText = [...typewriter.message.timelineBlocks].reverse().find((b) => b && b.type === "text");
+          if (lastText && typewriter.activeBlockId !== lastText.id) {
+            typewriter.activeBlockId = lastText.id;
+            typewriter.shownUnits = 0;
+            typewriter.displayed = "";
+            typewriter.budget = 0;
+          }
+          typewriter.targetChars = Array.from(lastText ? (lastText.text || "") : "");
+        } else {
+          typewriter.targetChars = Array.from(typewriter.message.content || "");
+        }
         typewriter.targetDirty = false;
         if (typewriter.shownUnits > typewriter.targetChars.length) {
           typewriter.shownUnits = typewriter.targetChars.length;
@@ -4732,6 +5183,10 @@ function sameQuestionList(a, b) {
     function appendAssistantDelta(run, delta) {
       if (disposed || run.finished || !delta) return;
       run.assistant.content += delta;
+      if (Array.isArray(run.assistant.timelineBlocks)) {
+        const res = appendTimelineText(run.assistant, delta, "delta");
+        if (res && res.created) queueRender();
+      }
       const typewriter = ensureTypewriter(run);
       typewriter.targetDirty = true;
       startTypewriter(typewriter);
@@ -4739,7 +5194,15 @@ function sameQuestionList(a, b) {
 
     function setAssistantContent(run, fullText) {
       if (run.finished) return;
+      const prev = run.assistant.content || "";
       run.assistant.content = fullText || "";
+      if (Array.isArray(run.assistant.timelineBlocks) && fullText) {
+        const piece = fullText.startsWith(prev) ? fullText.slice(prev.length).replace(/^\n/, "") : fullText;
+        if (piece) {
+          appendTimelineText(run.assistant, piece, "block");
+          queueRender();
+        }
+      }
       const typewriter = ensureTypewriter(run);
       typewriter.targetDirty = true;
       startTypewriter(typewriter);
@@ -4780,7 +5243,8 @@ function sameQuestionList(a, b) {
       const wrapper = Array.from(messagesEl.querySelectorAll(".columbia-msg-assistant"))
         .find((node) => node.dataset.messageId === tw.message.id);
       if (!wrapper) return;
-      const node = wrapper.querySelector(".columbia-wf-thought.is-streaming .columbia-thought-body")
+      const node = wrapper.querySelector(".columbia-tl-thought.is-streaming .columbia-thought-body")
+        || wrapper.querySelector(".columbia-wf-thought.is-streaming .columbia-thought-body")
         || wrapper.querySelector(".columbia-thought-body");
       if (!node) {
         queueRender();
@@ -4788,9 +5252,13 @@ function sameQuestionList(a, b) {
       }
       const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
       node.classList.add("is-streaming");
+      const tlBlocks = Array.isArray(tw.message.timelineBlocks) ? tw.message.timelineBlocks : [];
+      const lastTl = tlBlocks.at(-1);
       const wfSteps = Array.isArray(tw.message.workflowSteps) ? tw.message.workflowSteps : [];
       const lastStep = wfSteps.at(-1);
-      const rawText = lastStep && lastStep.type === "thought" ? lastStep.text : tw.displayed;
+      const rawText = (lastTl && lastTl.type === "thought")
+        ? lastTl.text
+        : ((lastStep && lastStep.type === "thought") ? lastStep.text : tw.displayed);
       node.innerHTML = rawText ? `${renderMarkdown(rawText, { streaming: true })}<span class="columbia-stream-caret" aria-hidden="true"></span>` : "";
       if (nearBottom) node.scrollTop = node.scrollHeight;
     }
@@ -4851,10 +5319,14 @@ function sameQuestionList(a, b) {
         assistant.thought = ((assistant.thought || "") + text).slice(0, 24000);
       }
       if (groupId) run.lastThoughtGroup = groupId;
+      const prevTlId = Array.isArray(assistant.timelineBlocks) ? assistant.timelineBlocks.at(-1)?.id : "";
+      const prevTlWaiting = Array.isArray(assistant.timelineBlocks) ? Boolean(assistant.timelineBlocks.at(-1)?.waiting) : false;
       appendWorkflowThought(assistant, text, groupId);
+      const nextTlId = Array.isArray(assistant.timelineBlocks) ? assistant.timelineBlocks.at(-1)?.id : "";
+      const nextTlWaiting = Array.isArray(assistant.timelineBlocks) ? Boolean(assistant.timelineBlocks.at(-1)?.waiting) : false;
       const tw = ensureThoughtTypewriter(run);
       startThoughtTypewriter(tw);
-      if (!hadThought) queueRender();
+      if (!hadThought || prevTlId !== nextTlId || prevTlWaiting !== nextTlWaiting) queueRender();
     }
 
     function finishThoughtTypewriter(message) {
@@ -4871,6 +5343,9 @@ function sameQuestionList(a, b) {
         message.thoughtDurationMs = Math.max(200, now - message.thoughtStartedAt);
       }
       finishWorkflowThoughts(message, now);
+      if (Array.isArray(message.timelineBlocks)) {
+        sealTimelineOpenBlocks(message, now, { removeEmptyWaiting: true });
+      }
     }
 
     function flushTypewriter(typewriter) {
@@ -5311,6 +5786,14 @@ function sameQuestionList(a, b) {
         if (!openWorkflowItemsByMessage.has(id)) openWorkflowItemsByMessage.set(id, new Set());
         openWorkflowItemsByMessage.get(id).add(item.dataset.wfItem);
       }
+      const tlChoicesByMessage = new Map();
+      for (const item of messagesEl.querySelectorAll("details[data-tl-node][data-tl-choice]")) {
+        const id = item.closest(".columbia-msg-assistant")?.dataset.messageId;
+        if (!id) continue;
+        if (!tlChoicesByMessage.has(id)) tlChoicesByMessage.set(id, new Map());
+        tlChoicesByMessage.get(id).set(item.dataset.tlNode, item.dataset.tlChoice);
+      }
+      renderingMessages = true;
       const provider = providerLabel(session.provider);
       if (!session.messages.length) {
         const workspaceLabel = resolveWorkspaceContext(api).label || "未绑定工作区";
@@ -5427,6 +5910,54 @@ function sameQuestionList(a, b) {
         const followWorkingHtml = showFollowWorking
           ? thinkingMarkup(activeWorkingLabel, "columbia-thinking-follow")
           : "";
+        const hasTimeline = Array.isArray(message.timelineBlocks) && message.timelineBlocks.length > 0;
+        if (hasTimeline) {
+          const lastTextBlock = [...message.timelineBlocks].reverse().find((b) => b && b.type === "text");
+          const canAnswerTl =
+            hasNativeQuestions &&
+            message === session.messages.at(-1) &&
+            message.status !== "running" &&
+            !streaming &&
+            !activeRuns.has(session.id);
+          const canAnswerInlineTl =
+            !hasNativeQuestions &&
+            message === session.messages.at(-1) &&
+            message.status !== "running" &&
+            !streaming &&
+            !activeRuns.has(session.id);
+          const tlHtml = renderTimelineBlocksHtml(message, {
+            openItems: openWorkflowItemsByMessage.get(message.id),
+            tlChoices: tlChoicesByMessage.get(message.id),
+            allKnownQuestions,
+            activeTextBlockId: lastTextBlock ? lastTextBlock.id : "",
+            activeTextStreaming: streaming && Boolean(lastTextBlock),
+            activeThoughtDisplay: thoughtTw && !thoughtTw.done ? undefined : undefined,
+            activeTextDisplay: typewriter && lastTextBlock && typewriter.activeBlockId === lastTextBlock.id ? typewriter.displayed : undefined,
+            canAnswerQuestions: canAnswerInlineTl,
+            questionDraftsState: questionDrafts,
+            messageAnswers: message.questionAnswers || null,
+            hasNativeQuestions,
+            renderThoughtMarkdown: (raw, isLive) => renderMarkdown(raw, { streaming: isLive }),
+            renderTextMarkdown: (raw, isLive) => renderMarkdown(raw, {
+              streaming: isLive,
+              exampleViews: !isLive && message.status !== "running",
+              rawExamples: rawExamplesByMessage.get(message.id),
+            }),
+          });
+          const pendingNativeCardsHtml = hasNativeQuestions && message.status !== "running"
+            ? renderQuestionCardsHtml(message.id, message.questions, canAnswerTl, questionDrafts, null, false)
+            : "";
+          const tlStatusLabel = message.status === "error" ? "出错" : message.status === "canceled" ? "已停止" : "";
+          return `<div class="columbia-msg columbia-msg-assistant" data-message-id="${escapeHtml(message.id)}">
+            <div class="columbia-msg-head"><span>Columbia</span>${tlStatusLabel ? `<span class="columbia-msg-status ${escapeHtml(message.status || "done")}">${tlStatusLabel}</span>` : ""}</div>
+            ${tlHtml}
+            ${permissionHtml}
+            ${pendingNativeCardsHtml}
+            ${message.error ? `<div class="columbia-msg-error">${escapeHtml(message.error)}</div>` : ""}
+            ${actions}
+            ${usage ? `<div class="columbia-msg-footer"><span class="columbia-msg-usage">${escapeHtml(usage)}</span></div>` : ""}
+          </div>`;
+        }
         return `<div class="columbia-msg columbia-msg-assistant" data-message-id="${escapeHtml(message.id)}">
           <div class="columbia-msg-head"><span>Columbia</span>${statusLabel ? `<span class="columbia-msg-status ${escapeHtml(message.status || "done")}">${statusLabel}</span>` : ""}</div>
           ${workflowHtml}
@@ -5440,6 +5971,7 @@ function sameQuestionList(a, b) {
           ${usage ? `<div class="columbia-msg-footer"><span class="columbia-msg-usage">${escapeHtml(usage)}</span></div>` : ""}
         </div>`;
       }).join("");
+      renderingMessages = false;
       syncWorkflowElapsedTimer();
       if (wasNearBottom || session.messages.some((message) => message.status === "running")) {
         messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -5507,6 +6039,9 @@ function sameQuestionList(a, b) {
         streamTypewriters.delete(assistant.id);
       }
       finishThoughtTypewriter(assistant);
+      if (Array.isArray(assistant.timelineBlocks)) {
+        sealTimelineOpenBlocks(assistant, Date.now(), { removeEmptyWaiting: true });
+      }
       if (assistant.workflowStartedAt && !assistant.workflowDurationMs) {
         assistant.workflowDurationMs = Math.max(100, Date.now() - assistant.workflowStartedAt);
       }
@@ -6165,7 +6700,7 @@ function sameQuestionList(a, b) {
     }
 
     function startRun(session, message, baseline, ctx, prompt, cfg, review, buildReplayPrompt, meta = {}) {
-      const assistant = { id: uid("msg"), role: "assistant", content: "", status: "running", toolEvents: [], createdAt: Date.now() };
+      const assistant = { id: uid("msg"), role: "assistant", content: "", status: "running", toolEvents: [], timelineBlocks: [], createdAt: Date.now() };
       session.messages.push(assistant);
       const run = {
         id: uid("run"), session, assistant, provider: session.provider, finished: false,
@@ -7663,9 +8198,19 @@ function sameQuestionList(a, b) {
           ...(toolCallId ? { toolCallIds: [toolCallId] } : {}),
         });
         message.questionRounds = rounds;
+        if (Array.isArray(message.timelineBlocks)) {
+          appendTimelineQuestion(message, message.questions, answers, toolCallId ? [toolCallId] : []);
+          appendTimelineWaitingThought(message);
+        }
         delete message.questions;
         delete message.questionsToolCallId;
         delete message.questionAnswers;
+        const oldTw = streamTypewriters.get(message.id);
+        if (oldTw) {
+          if (oldTw.raf != null) cancelAnimationFrame(oldTw.raf);
+          oldTw.done = true;
+          streamTypewriters.delete(message.id);
+        }
         message.status = "running";
         message.error = "";
         const scope = scopeOf(ctx);

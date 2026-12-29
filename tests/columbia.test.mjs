@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -1161,4 +1161,70 @@ test("renderWorkflowHtml stays open and active with forceActive after /grill-me 
   const active = plugin.renderWorkflowHtml(msg, { hasAnswer: true, forceActive: true });
   assert.match(active, /columbia-workflow-timeline is-streaming" data-workflow="timeline" open/);
   assert.match(active, /正在读取 notes\.md/);
+});
+
+
+test("chronological timelineBlocks interleave thought, text, tools, question, and waiting state", () => {
+  const t0 = Date.now() - 4000;
+  const assistant = { id: "a-tl", status: "running", timelineBlocks: [] };
+  plugin.appendTimelineThought(assistant, "先分析背景。", "g1", t0);
+  plugin.appendTimelineText(assistant, "确认你的需求：", "delta", t0 + 1500);
+  assert.equal(assistant.timelineBlocks[0].sealed, true);
+  assert.equal(assistant.timelineBlocks[0].durationMs, 1500);
+
+  plugin.appendTimelineQuestion(
+    assistant,
+    [{ question: "采用哪种模式？", multi: false, options: ["(推荐) 模式 A", "模式 B"] }],
+    [{ selected: [0], other: "" }],
+    ["call-q1"],
+    t0 + 2000
+  );
+  plugin.appendTimelineWaitingThought(assistant, t0 + 2100);
+  assert.equal(assistant.timelineBlocks.at(-1).waiting, true);
+
+  const waitingHtml = plugin.renderTimelineBlocksHtml(assistant, {
+    renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
+    renderTextMarkdown: (raw) => `<p>${raw}</p>`,
+  });
+  assert.match(waitingHtml, /思考了 2 秒/);
+  assert.match(waitingHtml, /确认你的需求：/);
+  assert.match(waitingHtml, /1 个问题/);
+  assert.match(waitingHtml, /正在思考 \(<span class="columbia-tl-timer"/);
+  assert.match(waitingHtml, /正在等待回复…/);
+
+  // Real thought replaces waiting placeholder in-place preserving startedAt.
+  plugin.appendTimelineThought(assistant, "收到选择，继续推理。", "g2", t0 + 3000);
+  assert.equal(assistant.timelineBlocks.at(-1).waiting, false);
+  assert.equal(assistant.timelineBlocks.at(-1).startedAt, t0 + 2100);
+
+  // Two adjacent tools auto-group; empty waiting placeholder removed when tool arrives.
+  plugin.appendTimelineWaitingThought(assistant, t0 + 3200);
+  plugin.appendTimelineTool(assistant, "k1", { name: "read_file", kind: "read", status: "done", paths: ["a.md"] }, t0 + 3300);
+  plugin.appendTimelineTool(assistant, "k2", { name: "read_file", kind: "read", status: "done", paths: ["b.md"] }, t0 + 3400);
+  assert.equal(assistant.timelineBlocks.some((b) => b.waiting), false);
+
+  const grouped = plugin.groupTimelineBlocks(assistant.timelineBlocks);
+  assert.equal(grouped.at(-1).type, "tool_group");
+  assert.equal(grouped.at(-1).items.length, 2);
+
+  plugin.appendTimelineText(assistant, "最终结论。", "delta", t0 + 3600);
+  plugin.sealTimelineOpenBlocks(assistant, t0 + 4000, { removeEmptyWaiting: true });
+
+  const persisted = plugin.normalizeTimelineBlocks([
+    ...assistant.timelineBlocks,
+    { id: "orphan", type: "thought", text: "", waiting: true },
+  ]);
+  assert.equal(persisted.length, assistant.timelineBlocks.length);
+  assert.equal(persisted[0].type, "thought");
+  assert.equal(persisted[2].type, "question");
+  assert.equal(persisted.at(-1).type, "text");
+
+  assistant.status = "done";
+  const doneHtml = plugin.renderTimelineBlocksHtml(assistant, {
+    renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
+    renderTextMarkdown: (raw) => `<p>${raw}</p>`,
+  });
+  assert.match(doneHtml, /已读取 2 个文件/);
+  assert.match(doneHtml, /最终结论。/);
+  assert.doesNotMatch(doneHtml, /正在思考/);
 });
