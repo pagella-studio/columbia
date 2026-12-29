@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+## [1.3.1] - 2026-12-29
+
+### 调整
+
+- Antigravity `模式 自动执行`（`auto` 且启用 `--sandbox`）下，自动响应后端针对终端命令（`kind: "execute"`）发起的 `allow_once` 权限请求；非命令类权限请求与 `default` / `accept-edits` 模式仍弹出确认卡片。
+
+### 修复
+
+- `resolveAcpModelSelection` 仅在 Antigravity（或显式传入字符串 `cfg.mode`）时应用 `agyAcpMode()`，不再向 DeepSeek Harness ACP 误传 `"accept-edits"`。
+- `handleAcpRequest` 支持 DeepSeek Harness 的 `approval: "never"` 策略：收到 `session/request_permission` 时优先选择 `reject_once`，无拒绝选项时回复 `cancelled`。
+- 在启用 `timelineBlocks` 的消息中跳过重复的 `提问确认` 工具行，避免与原位 `question` 卡片重复展示。
+- 改为仅在用户点击 `<summary>` 时记录 `data-tl-choice`，修复 Chromium 插入 `<details open>` 后异步触发 `toggle` 导致已完成的思考块无法自动折叠的问题。
+
 ## [1.3.0] - 2026-12-29
 
 ### 新增

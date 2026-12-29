@@ -1,12 +1,23 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "重构 Columbia 回复流为对齐 AGY Desktop 的无外框串联线性时间流（思考 → 正文 → 工具工作 → 询问卡片 → 思考 → 工具工作 → 正文），支持实时自动展开与完成自动折叠、连续工具自动聚合、提交问答后无缝衔接实时“正在思考 (N 秒)”块，并兼容旧会话历史。",
+  "releaseNotes": "调整 Antigravity auto 沙箱命令权限与 DeepSeek Harness ACP 模式/审批策略，移除时间流重复的提问确认行并修复思考块自动折叠。",
   "changelog": [
+    {
+      "version": "1.3.1",
+      "date": "2026-12-29",
+      "summary": "ACP 权限策略调整与时间流显示修复",
+      "items": [
+        { "tag": "fix", "text": "Antigravity 模式 自动执行（auto 且启用 --sandbox）下自动响应终端命令（kind: execute）的 allow_once 请求；其他权限与 default / accept-edits 仍需确认" },
+        { "tag": "fix", "text": "resolveAcpModelSelection 仅在 Antigravity 或显式传入 cfg.mode 时应用 agyAcpMode()，不再向 DeepSeek Harness 误传 accept-edits" },
+        { "tag": "fix", "text": "DeepSeek Harness ACP 生效 approval: never，收到权限请求时优先回复 reject_once 或 cancelled" },
+        { "tag": "fix", "text": "在 timelineBlocks 中跳过重复的 提问确认 工具行，并仅在用户点击 summary 时记录 data-tl-choice 以修复已完成思考块未自动折叠的问题" }
+      ]
+    },
     {
       "version": "1.3.0",
       "date": "2026-12-29",

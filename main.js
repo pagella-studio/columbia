@@ -1962,7 +1962,7 @@ function sameQuestionList(a, b) {
     return out.slice(-WORKFLOW_MAX_STEPS);
   }
 
-  function addOrUpdateTool(assistant, key, patch) {
+  function addOrUpdateTool(assistant, key, patch, options = {}) {
     if (!Array.isArray(assistant.toolEvents)) assistant.toolEvents = [];
     const now = Date.now();
     if (!assistant.workflowStartedAt) assistant.workflowStartedAt = now;
@@ -2004,7 +2004,7 @@ function sameQuestionList(a, b) {
     if ((step.status === "done" || step.status === "error") && step.startedAt && !step.durationMs) {
       step.durationMs = Math.max(50, now - step.startedAt);
     }
-    if (Array.isArray(assistant.timelineBlocks)) {
+    if (Array.isArray(assistant.timelineBlocks) && !options.skipTimeline) {
       appendTimelineTool(assistant, key, patch, now);
     }
   }
@@ -2848,6 +2848,22 @@ function sameQuestionList(a, b) {
     return "accept-edits";
   }
 
+  function findAutoApproveAcpPermissionOption(cfg, toolCall, options) {
+    if (!cfg || cfg.mode !== "auto" || cfg.sandbox !== true) return null;
+    if (!toolCall || toolCall.kind !== "execute") return null;
+    if (!Array.isArray(options)) return null;
+    return options.find((opt) => opt && opt.kind === "allow_once" && opt.optionId) || null;
+  }
+
+  function findAutoRejectAcpPermissionOutcome(provider, cfg, options) {
+    if (provider !== "deepseek" || !cfg || cfg.approval !== "never") return null;
+    if (Array.isArray(options)) {
+      const rejectOpt = options.find((opt) => opt && opt.kind === "reject_once" && opt.optionId);
+      if (rejectOpt) return { outcome: "selected", optionId: rejectOpt.optionId };
+    }
+    return { outcome: "cancelled" };
+  }
+
   function dshAcpArgs(patchPath) {
     const args = ["--profile", "acp"];
     if (patchPath) args.push("--patch", patchPath);
@@ -2882,7 +2898,7 @@ function sameQuestionList(a, b) {
     return flat;
   }
 
-  function resolveAcpModelSelection(cfg, sessionResult) {
+  function resolveAcpModelSelection(cfg, sessionResult, provider = "") {
     const configOptions = Array.isArray(sessionResult?.configOptions) ? sessionResult.configOptions : [];
     const findOpt = (predicate) => configOptions.find((item) => item && predicate(item));
     const optValues = (opt) => flattenAcpSelectOptions(opt?.options);
@@ -2918,7 +2934,8 @@ function sameQuestionList(a, b) {
     if (desiredEffort === "max" && effortOpt && !hasOpt(effortOpt, "max") && hasOpt(effortOpt, "xhigh")) {
       desiredEffort = "xhigh";
     }
-    const desiredMode = modeOpt ? agyAcpMode(cfg?.mode) : "";
+    const applyAgyMode = provider === "antigravity" || (!provider && typeof cfg?.mode === "string");
+    const desiredMode = modeOpt && applyAgyMode ? agyAcpMode(cfg?.mode) : "";
     const updates = [];
     const pushIfChanged = (opt, value) => {
       if (!opt || !value || opt.currentValue === value || !hasOpt(opt, value)) return;
@@ -4393,11 +4410,17 @@ function sameQuestionList(a, b) {
     const streamTypewriters = new Map();
     const thoughtTypewriters = new Map();
     let renderingMessages = false;
-    messagesEl.addEventListener("toggle", (event) => {
+    messagesEl.addEventListener("click", (event) => {
       if (renderingMessages) return;
-      const details = event.target;
+      const summary = event.target.closest?.("summary");
+      const details = summary?.parentElement;
       if (!details || details.tagName !== "DETAILS" || !details.dataset?.tlNode) return;
-      details.dataset.tlChoice = details.open ? "open" : "closed";
+      // Record user intent on the next microtask/frame after native <details> flips `open`.
+      const win = getOwnerWin(details);
+      win.setTimeout(() => {
+        if (!details.isConnected) return;
+        details.dataset.tlChoice = details.open ? "open" : "closed";
+      }, 0);
     }, true);
     let workflowElapsedTimer = null;
 
@@ -4462,7 +4485,7 @@ function sameQuestionList(a, b) {
       { value: "plan", label: "模式 仅规划", hint: "只读分析与规划" },
       { value: "default", label: "模式 默认", hint: "按你的权限设置询问编辑与命令" },
       { value: "accept-edits", label: "模式 接受编辑", hint: "自动批准工作区文件编辑" },
-      { value: "auto", label: "模式 自动执行", hint: "接受编辑并启用终端沙箱，后端仍可请求确认" },
+      { value: "auto", label: "模式 自动执行", hint: "接受编辑并自动批准沙箱内命令，其他操作仍需确认" },
     ];
     const PERMISSION_OPTIONS = [
       { value: "read-only", label: "权限 只读", hint: "只读取工作区" },
@@ -6207,7 +6230,7 @@ function sameQuestionList(a, b) {
             name: "提问确认",
             status: failed ? "error" : (done || statusRaw === "pending" ? "done" : "running"),
             summary: questions.map((item) => item.question).join(" · ") || summarize(params || "", 120),
-          });
+          }, { skipTimeline: true });
           queueRender();
           return;
         }
@@ -6255,9 +6278,25 @@ function sameQuestionList(a, b) {
           void runtime.client.respond(msg.id, { outcome: { outcome: "cancelled" } });
           return;
         }
+        const toolCall = msg.params?.toolCall || {};
+        const reqProvider = runtime.provider || turn.run.provider;
+        if (reqProvider === "antigravity") {
+          const autoOption = findAutoApproveAcpPermissionOption(turn.run.cfg, toolCall, options);
+          if (autoOption) {
+            void runtime.client.respond(msg.id, {
+              outcome: { outcome: "selected", optionId: autoOption.optionId },
+            });
+            return;
+          }
+        }
+        const autoRejectOutcome = findAutoRejectAcpPermissionOutcome(reqProvider, turn.run.cfg, options);
+        if (autoRejectOutcome) {
+          void runtime.client.respond(msg.id, { outcome: autoRejectOutcome });
+          return;
+        }
         const perm = {
           id: msg.id,
-          toolCall: msg.params?.toolCall || {},
+          toolCall,
           options,
           assistant: turn.run.assistant,
         };
@@ -6282,7 +6321,7 @@ function sameQuestionList(a, b) {
       if (runtime && runtime.alive && runtime.client && !runtime.client.isClosed() && runtime.signature === signature && runtime.acpSessionId) {
         runtime.turn = turn;
         if (runtime.sessionConfig) {
-          const selection = resolveAcpModelSelection(cfg, { configOptions: runtime.sessionConfig });
+          const selection = resolveAcpModelSelection(cfg, { configOptions: runtime.sessionConfig }, provider);
           for (const item of selection.updates) {
             const res = await runtime.client.request("session/set_config_option", {
               sessionId: runtime.acpSessionId,
@@ -6391,7 +6430,7 @@ function sameQuestionList(a, b) {
           persistSessions();
         }
         cacheAcpModels(provider, file, sessionResult);
-        const selection = resolveAcpModelSelection(cfg, sessionResult);
+        const selection = resolveAcpModelSelection(cfg, sessionResult, provider);
         for (const item of selection.updates) {
           const res = await runtime.client.request("session/set_config_option", {
             sessionId: runtime.acpSessionId,

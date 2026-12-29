@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml, findAutoApproveAcpPermissionOption, findAutoRejectAcpPermissionOutcome };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -1227,4 +1227,108 @@ test("chronological timelineBlocks interleave thought, text, tools, question, an
   assert.match(doneHtml, /已读取 2 个文件/);
   assert.match(doneHtml, /最终结论。/);
   assert.doesNotMatch(doneHtml, /正在思考/);
+});
+
+
+test("findAutoApproveAcpPermissionOption only approves sandboxed execute requests in auto mode", () => {
+  const options = [
+    { optionId: "allow", kind: "allow_once", name: "Allow" },
+    { optionId: "deny", kind: "reject_once", name: "Deny" },
+  ];
+  assert.equal(
+    plugin.findAutoApproveAcpPermissionOption({ mode: "auto", sandbox: true }, { kind: "execute" }, options)?.optionId,
+    "allow"
+  );
+  assert.equal(
+    plugin.findAutoApproveAcpPermissionOption({ mode: "auto", sandbox: false }, { kind: "execute" }, options),
+    null
+  );
+  assert.equal(
+    plugin.findAutoApproveAcpPermissionOption({ mode: "accept-edits", sandbox: true }, { kind: "execute" }, options),
+    null
+  );
+  assert.equal(
+    plugin.findAutoApproveAcpPermissionOption({ mode: "default", sandbox: true }, { kind: "execute" }, options),
+    null
+  );
+  assert.equal(
+    plugin.findAutoApproveAcpPermissionOption({ mode: "auto", sandbox: true }, { kind: "edit" }, options),
+    null
+  );
+  assert.equal(
+    plugin.findAutoApproveAcpPermissionOption(
+      { mode: "auto", sandbox: true },
+      { kind: "execute" },
+      [{ optionId: "allow_always", kind: "allow_always", name: "Always" }]
+    ),
+    null
+  );
+});
+
+
+test("DeepSeek ACP skips agy mode mapping and honors approval never", () => {
+  const sessionResult = {
+    configOptions: [
+      {
+        id: "mode",
+        category: "mode",
+        currentValue: "read-only",
+        options: [
+          { value: "read-only", name: "Read-only" },
+          { value: "accept-edits", name: "Accept edits" },
+        ],
+      },
+    ],
+  };
+  const dshSelection = plugin.resolveAcpModelSelection(
+    { model: "", permission: "read-only", approval: "never" },
+    sessionResult,
+    "deepseek"
+  );
+  assert.equal(dshSelection.mode, "");
+  assert.deepEqual(dshSelection.updates, []);
+
+  const agySelection = plugin.resolveAcpModelSelection(
+    { model: "", mode: "accept-edits" },
+    sessionResult,
+    "antigravity"
+  );
+  assert.equal(agySelection.mode, "accept-edits");
+  assert.deepEqual(agySelection.updates, [{ configId: "mode", value: "accept-edits" }]);
+
+  assert.deepEqual(
+    plugin.findAutoRejectAcpPermissionOutcome(
+      "deepseek",
+      { approval: "never" },
+      [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "deny", kind: "reject_once", name: "Deny" },
+      ]
+    ),
+    { outcome: "selected", optionId: "deny" }
+  );
+  assert.deepEqual(
+    plugin.findAutoRejectAcpPermissionOutcome(
+      "deepseek",
+      { approval: "never" },
+      [{ optionId: "allow", kind: "allow_once", name: "Allow" }]
+    ),
+    { outcome: "cancelled" }
+  );
+  assert.equal(
+    plugin.findAutoRejectAcpPermissionOutcome(
+      "deepseek",
+      { approval: "ask" },
+      [{ optionId: "deny", kind: "reject_once", name: "Deny" }]
+    ),
+    null
+  );
+  assert.equal(
+    plugin.findAutoRejectAcpPermissionOutcome(
+      "antigravity",
+      { approval: "never" },
+      [{ optionId: "deny", kind: "reject_once", name: "Deny" }]
+    ),
+    null
+  );
 });
