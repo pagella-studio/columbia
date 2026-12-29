@@ -1,12 +1,22 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.7",
+  "version": "1.3.8",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "顶部栏改为默认隐藏并精简为纯图标按钮，欢迎徽章图标颜色随当前主题变化。",
+  "releaseNotes": "修复示例状态、并行权限请求与原生问答续答。",
   "changelog": [
+    {
+      "version": "1.3.8",
+      "date": "2026-12-29",
+      "summary": "修复示例状态、并行权限请求与原生问答续答",
+      "items": [
+        { "tag": "fix", "text": "同一回复中的示例独立保留查看模式和应用状态。" },
+        { "tag": "fix", "text": "并行权限请求分别显示和处理。" },
+        { "tag": "fix", "text": "回答原生问题时核对工作区，并保留同一轮的文件检查点。" }
+      ]
+    },
     {
       "version": "1.3.7",
       "date": "2026-12-29",
