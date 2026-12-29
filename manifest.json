@@ -1,12 +1,22 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.5",
+  "version": "1.3.6",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "修复从会话应用改写时的原文档定位、句子与表格替换范围，以及独立窗口调用 Ask Columbia 时的焦点转移问题。",
+  "releaseNotes": "新增消息区一键滚动到底部按钮；修复回答过程中自动滚动误关闭近期会话下拉框的问题，并配合宿主原生窗口激活修复独立窗口调用 Ask Columbia 的输入框聚焦。",
   "changelog": [
+    {
+      "version": "1.3.6",
+      "date": "2026-12-29",
+      "summary": "新增一键滚到底部按钮，修复下拉框自动收起与独立窗口聚焦",
+      "items": [
+        { "tag": "feat", "text": "消息区新增一键滚动到底部浮动按钮，向上浏览历史消息时显示，点击回到最新位置并恢复自动滚动" },
+        { "tag": "fix", "text": "回答过程中消息区自动滚动时，不再误关闭顶部「近期会话」或工具栏下拉框" },
+        { "tag": "fix", "text": "独立窗口调用 Ask Columbia 时监听窗口激活事件并补齐文件树右键菜单的同步快速路径，配合宿主原生窗口聚焦确保光标进入输入框" }
+      ]
+    },
     {
       "version": "1.3.5",
       "date": "2026-12-29",
