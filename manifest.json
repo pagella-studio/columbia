@@ -1,12 +1,21 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "示例改写块支持纯本地自动定位目标段落并统一审查标题为 Columbia，移除底部 columbia-apply 卡片；修复局部选区前缀重复拼接、onDecision 布尔回调与后台停靠区 Ask Columbia 焦点失效问题。",
+  "releaseNotes": "修复从会话应用改写时的原文档定位、句子与表格替换范围，以及独立窗口调用 Ask Columbia 时的焦点转移问题。",
   "changelog": [
+    {
+      "version": "1.3.5",
+      "date": "2026-12-29",
+      "summary": "修复改写应用范围与独立窗口 Ask Columbia 焦点",
+      "items": [
+        { "tag": "fix", "text": "从会话应用改写时准确定位原文档，支持替换完整句子和表格，并保留相邻内容" },
+        { "tag": "fix", "text": "修复 Columbia 拖出为独立窗口（尤其位于副屏）时，从主窗口调用 Ask Columbia 未保留用户手势导致 ownerWin.focus() 受限、未校验 ownerDoc.hasFocus() 及主窗口编辑器未失焦导致继续误改 Markdown 的问题" }
+      ]
+    },
     {
       "version": "1.3.4",
       "date": "2026-12-29",
