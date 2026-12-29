@@ -4984,14 +4984,31 @@ function sameQuestionList(a, b) {
       syncComposerEmpty();
     }
 
-    function scheduleComposerFocus() {
+    function scheduleComposerFocus(options = {}) {
       const ownerWin = getOwnerWin(inputEl);
-      ownerWin.setTimeout(() => {
-        if (disposed) return;
-        inputEl.focus({ preventScroll: true });
+      const ownerDoc = getOwnerDoc(inputEl);
+      const focusWindow = Boolean(options && options.focusWindow);
+      const focusNow = () => {
+        if (disposed || !ready) return false;
+        if (focusWindow && ownerWin !== window) {
+          try { ownerWin.focus?.(); } catch {}
+        }
+        if (ownerDoc.activeElement !== inputEl) {
+          inputEl.focus({ preventScroll: true });
+        }
         const sel = ownerWin.getSelection();
         if (!sel?.rangeCount || !inputEl.contains(sel.anchorNode)) {
           placeCaretAtEnd(inputEl);
+        }
+        return ownerDoc.activeElement === inputEl;
+      };
+      ownerWin.setTimeout(() => {
+        if (disposed || !ready) return;
+        const focused = focusNow();
+        if (!focused) {
+          const retry = () => { focusNow(); };
+          if (typeof ownerWin.requestAnimationFrame === "function") ownerWin.requestAnimationFrame(retry);
+          else ownerWin.setTimeout(retry, 16);
         }
       }, 0);
     }
@@ -5241,12 +5258,32 @@ function sameQuestionList(a, b) {
       return "思考过程";
     }
 
+    function resolveActiveThoughtTarget(message) {
+      const tlBlocks = Array.isArray(message?.timelineBlocks) ? message.timelineBlocks : [];
+      if (tlBlocks.length > 0) {
+        const lastTl = tlBlocks.at(-1);
+        if (lastTl && lastTl.type === "thought" && !lastTl.sealed) {
+          return { id: String(lastTl.id || ""), text: String(lastTl.text || "") };
+        }
+        return { id: "", text: "" };
+      }
+      const wfSteps = Array.isArray(message?.workflowSteps) ? message.workflowSteps : [];
+      if (wfSteps.length > 0) {
+        const lastStep = wfSteps.at(-1);
+        if (lastStep && lastStep.type === "thought") {
+          return { id: String(lastStep.id || ""), text: String(lastStep.text || "") };
+        }
+      }
+      return { id: "", text: String(message?.thought || "") };
+    }
+
     function ensureThoughtTypewriter(run) {
       let tw = thoughtTypewriters.get(run.assistant.id);
       if (!tw) {
         tw = {
           sessionId: run.session.id,
           message: run.assistant,
+          activeBlockId: "",
           displayed: "",
           shownUnits: 0,
           targetChars: [],
@@ -5275,13 +5312,7 @@ function sameQuestionList(a, b) {
       }
       const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
       node.classList.add("is-streaming");
-      const tlBlocks = Array.isArray(tw.message.timelineBlocks) ? tw.message.timelineBlocks : [];
-      const lastTl = tlBlocks.at(-1);
-      const wfSteps = Array.isArray(tw.message.workflowSteps) ? tw.message.workflowSteps : [];
-      const lastStep = wfSteps.at(-1);
-      const rawText = (lastTl && lastTl.type === "thought")
-        ? lastTl.text
-        : ((lastStep && lastStep.type === "thought") ? lastStep.text : tw.displayed);
+      const rawText = tw.displayed;
       node.innerHTML = rawText ? `${renderMarkdown(rawText, { streaming: true })}<span class="columbia-stream-caret" aria-hidden="true"></span>` : "";
       if (nearBottom) node.scrollTop = node.scrollHeight;
     }
@@ -5293,11 +5324,19 @@ function sameQuestionList(a, b) {
       const dt = tw.lastTs ? Math.min(100, now - tw.lastTs) : 16;
       tw.lastTs = now;
       if (tw.targetDirty) {
-        tw.targetChars = Array.from(tw.message.thought || "");
+        const target = resolveActiveThoughtTarget(tw.message);
+        if (tw.activeBlockId !== target.id) {
+          tw.activeBlockId = target.id;
+          tw.shownUnits = 0;
+          tw.displayed = "";
+          tw.budget = 0;
+        }
+        tw.targetChars = Array.from(target.text);
         tw.targetDirty = false;
         if (tw.shownUnits > tw.targetChars.length) {
           tw.shownUnits = tw.targetChars.length;
           tw.displayed = tw.targetChars.join("");
+          updateStreamingThoughtDom(tw);
         }
       }
       const remaining = tw.targetChars.length - tw.shownUnits;
@@ -5936,6 +5975,11 @@ function sameQuestionList(a, b) {
         const hasTimeline = Array.isArray(message.timelineBlocks) && message.timelineBlocks.length > 0;
         if (hasTimeline) {
           const lastTextBlock = [...message.timelineBlocks].reverse().find((b) => b && b.type === "text");
+          const lastTlBlock = message.timelineBlocks.at(-1);
+          const activeThoughtDisplay =
+            thoughtTw && !thoughtTw.done && lastTlBlock && lastTlBlock.type === "thought" && !lastTlBlock.sealed
+              ? (thoughtTw.activeBlockId === lastTlBlock.id ? thoughtTw.displayed : "")
+              : undefined;
           const canAnswerTl =
             hasNativeQuestions &&
             message === session.messages.at(-1) &&
@@ -5954,7 +5998,7 @@ function sameQuestionList(a, b) {
             allKnownQuestions,
             activeTextBlockId: lastTextBlock ? lastTextBlock.id : "",
             activeTextStreaming: streaming && Boolean(lastTextBlock),
-            activeThoughtDisplay: thoughtTw && !thoughtTw.done ? undefined : undefined,
+            activeThoughtDisplay,
             activeTextDisplay: typewriter && lastTextBlock && typewriter.activeBlockId === lastTextBlock.id ? typewriter.displayed : undefined,
             canAnswerQuestions: canAnswerInlineTl,
             questionDraftsState: questionDrafts,
@@ -8438,7 +8482,7 @@ function sameQuestionList(a, b) {
       },
       addContext,
       focusComposer() {
-        if (ready) inputEl.focus({ preventScroll: true });
+        scheduleComposerFocus({ focusWindow: true });
       },
       getActiveSession: activeSession,
       rewindMessage,

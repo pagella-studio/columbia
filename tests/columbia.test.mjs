@@ -1332,3 +1332,44 @@ test("DeepSeek ACP skips agy mode mapping and honors approval never", () => {
     null
   );
 });
+
+test("thought typewriter targets the active unsealed thought block and renders displayed slices", () => {
+  const match = src.match(/function resolveActiveThoughtTarget\(message\) \{[\s\S]*?\n    \}/);
+  assert.ok(match, "resolveActiveThoughtTarget helper should exist");
+  const resolveActiveThoughtTarget = new Function(`return (${match[0]})`)();
+
+  assert.deepEqual(
+    resolveActiveThoughtTarget({
+      thought: "old thought\n\nnew thought",
+      timelineBlocks: [
+        { id: "t1", type: "thought", text: "old thought", sealed: true },
+        { id: "tool1", type: "tool", name: "read_file" },
+        { id: "t2", type: "thought", text: "new thought", sealed: false },
+      ],
+    }),
+    { id: "t2", text: "new thought" }
+  );
+  assert.deepEqual(
+    resolveActiveThoughtTarget({
+      thought: "done thought",
+      timelineBlocks: [
+        { id: "t1", type: "thought", text: "done thought", sealed: true },
+      ],
+    }),
+    { id: "", text: "" }
+  );
+  assert.deepEqual(
+    resolveActiveThoughtTarget({
+      thought: "fallback thought",
+      workflowSteps: [{ id: "wf1", type: "thought", text: "wf thought" }],
+    }),
+    { id: "wf1", text: "wf thought" }
+  );
+  assert.deepEqual(
+    resolveActiveThoughtTarget({ thought: "legacy thought" }),
+    { id: "", text: "legacy thought" }
+  );
+
+  assert.match(src, /const rawText = tw\.displayed;/);
+  assert.doesNotMatch(src, /activeThoughtDisplay: thoughtTw && !thoughtTw\.done \? undefined : undefined/);
+});
