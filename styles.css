@@ -1,35 +1,41 @@
 .columbia,
 .columbia-settings-page,
 .columbia-dropdown-menu {
-  --col-bg: var(--surface-0, #fffefa);
-  --col-panel: var(--surface-1, #f2f2ee);
-  --col-raised: var(--surface-0, #fffefa);
-  --col-border: var(--border-subtle, #deded7);
+  --col-bg: var(--surface-0, #ffffff);
+  --col-panel: var(--surface-1, #fafafa);
+  --col-raised: var(--surface-0, #ffffff);
+  --col-border: var(--border-subtle, #e4e4e7);
   --col-input-border: var(--col-border);
-  --col-text: var(--text-primary, #292d2a);
-  --col-muted: var(--text-secondary, #626a63);
-  --col-inverse-bg: var(--pagella-primary, #263d32);
-  --col-inverse-fg: var(--pagella-on-primary, #fff);
-  --col-accent: var(--pagella-accent, #536e61);
-  --col-accent-soft: var(--pagella-accent-fill, #e4ebe4);
+  --col-text: var(--text-primary, #18181b);
+  --col-muted: var(--text-secondary, #52525b);
+  --col-inverse-bg: var(--pagella-primary, #18181b);
+  --col-inverse-fg: var(--pagella-on-primary, #ffffff);
+  --col-accent: var(--pagella-accent, #18181b);
+  --col-accent-soft: var(--pagella-accent-fill, #e4e4e7);
   --col-focus: var(--col-accent);
-  --col-danger: #dc2626;
-  --col-ok: #16a34a;
+  --col-danger: var(--pagella-danger, #dc2626);
+  --col-danger-fill: var(--pagella-danger-fill, rgba(220, 38, 38, 0.1));
+  --col-on-danger: var(--pagella-on-danger, #ffffff);
+  --col-ok: var(--pagella-ok, #15803d);
+  --col-ok-fill: var(--pagella-ok-fill, rgba(22, 163, 74, 0.11));
 }
 
 .dark :is(.columbia, .columbia-settings-page, .columbia-dropdown-menu) {
-  --col-bg: var(--surface-0, #202320);
-  --col-panel: var(--surface-1, #191d1a);
-  --col-raised: var(--surface-0, #202320);
-  --col-border: var(--border-subtle, #353b36);
-  --col-text: var(--text-primary, #e6e9e4);
-  --col-muted: var(--text-secondary, #aab4ab);
-  --col-inverse-bg: var(--pagella-primary, #d8e7d7);
-  --col-inverse-fg: var(--pagella-on-primary, #26382b);
-  --col-accent: var(--pagella-accent, #a9c6ae);
-  --col-accent-soft: var(--pagella-accent-fill, #34453b);
-  --col-danger: #f87171;
-  --col-ok: #4ade80;
+  --col-bg: var(--surface-0, #151517);
+  --col-panel: var(--surface-1, #1b1b1c);
+  --col-raised: var(--surface-0, #151517);
+  --col-border: var(--border-subtle, #2c2c2e);
+  --col-text: var(--text-primary, #f9fafb);
+  --col-muted: var(--text-secondary, #a1a1aa);
+  --col-inverse-bg: var(--pagella-primary, #f4f4f5);
+  --col-inverse-fg: var(--pagella-on-primary, #111113);
+  --col-accent: var(--pagella-accent, #f4f4f5);
+  --col-accent-soft: var(--pagella-accent-fill, #2c2c2e);
+  --col-danger: var(--pagella-danger, #f87171);
+  --col-danger-fill: var(--pagella-danger-fill, rgba(248, 113, 113, 0.12));
+  --col-on-danger: var(--pagella-on-danger, #18181b);
+  --col-ok: var(--pagella-ok, #4ade80);
+  --col-ok-fill: var(--pagella-ok-fill, rgba(74, 222, 128, 0.12));
 }
 
 .columbia {
@@ -221,7 +227,7 @@
   border-radius: 3.5px; border: 1px solid var(--col-border); background: var(--col-panel);
   font-size: 10px; line-height: 1; color: var(--col-bg);
 }
-.columbia-task-box.is-checked { border-color: var(--col-accent); background: var(--col-accent); color: #ffffff; }
+.columbia-task-box.is-checked { border-color: var(--col-inverse-bg); background: var(--col-inverse-bg); color: var(--col-inverse-fg); }
 .columbia-task-label { min-width: 0; flex: 1; }
 .columbia-msg-content blockquote {
   margin: 8px 0; padding: 6px 12px;
@@ -637,7 +643,7 @@
 .columbia-settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 2px; }
 .columbia-settings-label { font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--col-text); }
 .columbia-settings-desc { margin-top: 2px; font-size: 12px; line-height: 1.5; color: var(--col-muted); }
-.columbia-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0; border-radius: 999px; background: var(--surface-2, #eae9e4); box-shadow: inset 0 0 0 1px var(--col-border); cursor: pointer; transition: background 140ms; }
+.columbia-switch { position: relative; flex: none; width: 40px; height: 22px; padding: 0; border: 0; border-radius: 999px; background: var(--surface-2, #f4f4f5); box-shadow: inset 0 0 0 1px var(--col-border); cursor: pointer; transition: background 140ms; }
 .columbia-switch span { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--col-muted); box-shadow: 0 1px 2px rgba(0, 0, 0, .18); transition: transform 140ms ease; }
 .columbia-switch.on { background: var(--col-inverse-bg); }
 .columbia-switch.on span { background: var(--col-inverse-fg); transform: translateX(18px); }
@@ -715,7 +721,7 @@
   color: var(--col-text); font-size: 12px;
 }
 .columbia-agent-confirm-actions { display: flex; gap: 8px; flex: none; }
-.columbia-settings-page .columbia-danger-btn { background: var(--col-danger); border-color: var(--col-danger); color: #ffffff; font-weight: 500; }
+.columbia-settings-page .columbia-danger-btn { background: var(--col-danger); border-color: var(--col-danger); color: var(--col-on-danger); font-weight: 500; }
 .columbia-settings-page .columbia-danger-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--col-danger) 86%, #000000); }
 .columbia-agent-editor-label { gap: 6px; }
 .columbia-settings-section .columbia-agent-editor {
@@ -733,7 +739,7 @@
 
 /* Custom floating dropdowns (appended to body, so tokens are declared locally). */
 .columbia-dropdown-menu {
-  --col-hover: var(--surface-2, #eae9e4);
+  --col-hover: var(--surface-2, #f4f4f5);
   --col-selected: var(--col-accent-soft);
   position: fixed; z-index: 10000; min-width: 184px; max-width: min(332px, calc(100vw - 16px));
   max-height: min(304px, calc(100vh - 80px)); overflow-y: auto; scroll-padding-block: 6px; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--col-border); border-radius: var(--pagella-radius-md, 10px);
@@ -745,7 +751,7 @@
   margin-block-start: var(--pagella-list-gap, 2px);
 }
 .dark .columbia-dropdown-menu {
-  --col-hover: var(--surface-2, #2b302d);
+  --col-hover: var(--surface-2, #2c2c2e);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 .columbia-dropdown-option {
@@ -778,27 +784,27 @@
 .columbia-dropdown-row:focus-within .columbia-dropdown-delete { opacity: 0.85; }
 .columbia-dropdown-delete:hover,
 .columbia-dropdown-delete:focus-visible {
-  opacity: 1; color: var(--col-danger, #dc2626); background: rgba(220, 38, 38, 0.1); outline: none;
+  opacity: 1; color: var(--col-danger); background: var(--col-danger-fill); outline: none;
 }
 
 .columbia-inline-buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .cm-columbia-review {
-  --col-border: var(--border-subtle, #deded7);
-  --col-panel: var(--surface-1, #f2f2ee);
-  --col-text: var(--text-primary, #292d2a);
-  --col-muted: var(--text-secondary, #626a63);
+  --col-border: var(--border-subtle, #e4e4e7);
+  --col-panel: var(--surface-1, #fafafa);
+  --col-text: var(--text-primary, #18181b);
+  --col-muted: var(--text-secondary, #52525b);
 }
 .dark .cm-columbia-review {
-  --col-border: var(--border-subtle, #353b36);
-  --col-panel: var(--surface-1, #191d1a);
-  --col-text: var(--text-primary, #e6e9e4);
-  --col-muted: var(--text-secondary, #aab4ab);
+  --col-border: var(--border-subtle, #2c2c2e);
+  --col-panel: var(--surface-1, #1b1b1c);
+  --col-text: var(--text-primary, #f9fafb);
+  --col-muted: var(--text-secondary, #a1a1aa);
 }
 .columbia-diff { display: flex; flex-direction: column; gap: 7px; line-height: 1.65; }
 .columbia-diff-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10.5px; line-height: 1.4; }
 .columbia-diff-badge { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border-radius: var(--pagella-radius-sm, 7px); font-variant-numeric: tabular-nums; }
-.columbia-diff-badge.del { color: #b91c1c; background: rgba(220, 38, 38, 0.09); }
-.columbia-diff-badge.ins { color: #15803d; background: rgba(22, 163, 74, 0.11); }
+.columbia-diff-badge.del { color: var(--pagella-danger, #b91c1c); background: var(--pagella-danger-fill, rgba(220, 38, 38, 0.09)); }
+.columbia-diff-badge.ins { color: var(--pagella-ok, #15803d); background: var(--pagella-ok-fill, rgba(22, 163, 74, 0.11)); }
 .columbia-diff-badge.plain { color: var(--col-muted); background: var(--col-panel); }
 .columbia-diff-lines {
   border: 1px solid var(--col-border); border-radius: var(--pagella-radius-sm, 7px); overflow: auto; max-height: 340px;
@@ -816,20 +822,20 @@
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; line-height: 1.9; user-select: none;
 }
 .columbia-diff-code { min-width: 0; padding: 2px 8px 2px 2px; white-space: pre-wrap; word-break: break-word; }
-.columbia-diff-row.del { background: rgba(220, 38, 38, 0.065); }
-.columbia-diff-row.ins { background: rgba(22, 163, 74, 0.075); }
-.columbia-diff-row.del .columbia-diff-sign { color: #b91c1c; }
-.columbia-diff-row.ins .columbia-diff-sign { color: #15803d; }
+.columbia-diff-row.del { background: color-mix(in srgb, var(--pagella-danger, #dc2626) 7%, transparent); }
+.columbia-diff-row.ins { background: color-mix(in srgb, var(--pagella-ok, #16a34a) 8%, transparent); }
+.columbia-diff-row.del .columbia-diff-sign { color: var(--pagella-danger, #b91c1c); }
+.columbia-diff-row.ins .columbia-diff-sign { color: var(--pagella-ok, #15803d); }
 .columbia-diff-row.same .columbia-diff-code { color: color-mix(in srgb, var(--col-text) 72%, var(--col-muted)); }
 .columbia-diff-same { color: inherit; }
-.columbia-diff-del { background: rgba(220, 38, 38, 0.18); color: #b91c1c; text-decoration: line-through; text-decoration-thickness: 1px; border-radius: 2px; }
-.columbia-diff-ins { background: rgba(22, 163, 74, 0.2); color: #15803d; border-radius: 2px; }
-.dark .columbia-diff-badge.del { color: #fca5a5; background: rgba(248, 113, 113, 0.12); }
-.dark .columbia-diff-badge.ins { color: #86efac; background: rgba(74, 222, 128, 0.12); }
-.dark .columbia-diff-row.del { background: rgba(248, 113, 113, 0.075); }
-.dark .columbia-diff-row.ins { background: rgba(74, 222, 128, 0.075); }
-.dark .columbia-diff-del { color: #fca5a5; background: rgba(248, 113, 113, 0.17); }
-.dark .columbia-diff-ins { color: #86efac; background: rgba(74, 222, 128, 0.18); }
+.columbia-diff-del { background: color-mix(in srgb, var(--pagella-danger, #dc2626) 18%, transparent); color: var(--pagella-danger, #b91c1c); text-decoration: line-through; text-decoration-thickness: 1px; border-radius: 2px; }
+.columbia-diff-ins { background: color-mix(in srgb, var(--pagella-ok, #16a34a) 20%, transparent); color: var(--pagella-ok, #15803d); border-radius: 2px; }
+.dark .columbia-diff-badge.del { color: var(--pagella-danger, #fca5a5); background: var(--pagella-danger-fill, rgba(248, 113, 113, 0.12)); }
+.dark .columbia-diff-badge.ins { color: var(--pagella-ok, #86efac); background: var(--pagella-ok-fill, rgba(74, 222, 128, 0.12)); }
+.dark .columbia-diff-row.del { background: color-mix(in srgb, var(--pagella-danger, #f87171) 8%, transparent); }
+.dark .columbia-diff-row.ins { background: color-mix(in srgb, var(--pagella-ok, #4ade80) 8%, transparent); }
+.dark .columbia-diff-del { color: var(--pagella-danger, #fca5a5); background: color-mix(in srgb, var(--pagella-danger, #f87171) 17%, transparent); }
+.dark .columbia-diff-ins { color: var(--pagella-ok, #86efac); background: color-mix(in srgb, var(--pagella-ok, #4ade80) 18%, transparent); }
 .dark .columbia-diff-badge.plain { color: var(--col-muted); background: var(--col-panel); }
 @container (max-width: 680px) {
   .columbia-top { padding: 4px 8px; }
