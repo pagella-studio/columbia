@@ -205,6 +205,14 @@
     try { current.cleanup(); } catch {}
   }
 
+  function getOwnerDoc(el) {
+    return el?.ownerDocument || document;
+  }
+
+  function getOwnerWin(el) {
+    return getOwnerDoc(el).defaultView || window;
+  }
+
   function openFloatingDropdown({ trigger, options, value, onSelect, onDelete, deleteTitle = "删除", align = "start", prefer = "up", matchTriggerWidth = false }) {
     if (!trigger || !Array.isArray(options) || options.length === 0) return;
     if (activeDropdown && activeDropdown.trigger === trigger) {
@@ -212,7 +220,9 @@
       return;
     }
     closeFloatingDropdown();
-    const menu = document.createElement("div");
+    const ownerDoc = getOwnerDoc(trigger);
+    const ownerWin = getOwnerWin(trigger);
+    const menu = ownerDoc.createElement("div");
     menu.className = "columbia-dropdown-menu";
     menu.setAttribute("role", "listbox");
     const hasDelete = typeof onDelete === "function";
@@ -223,24 +233,24 @@
       const label = option.deleteLabel || deleteTitle;
       return `<div class="columbia-dropdown-row${selected ? " selected" : ""}">${optionBtn}<button type="button" class="columbia-dropdown-delete" data-dropdown-delete="${escapeHtml(option.value)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${ICON_TRASH}</button></div>`;
     }).join("");
-    document.body.appendChild(menu);
+    ownerDoc.body.appendChild(menu);
     const rect = trigger.getBoundingClientRect();
     if (matchTriggerWidth) {
-      const width = Math.min(Math.max(rect.width, 184), window.innerWidth - 16);
+      const width = Math.min(Math.max(rect.width, 184), ownerWin.innerWidth - 16);
       menu.style.width = `${width}px`;
       menu.style.minWidth = `${width}px`;
       menu.style.maxWidth = `${width}px`;
     }
     const menuRect = menu.getBoundingClientRect();
     let left = align === "end" ? rect.right - menuRect.width : rect.left;
-    left = Math.max(8, Math.min(left, window.innerWidth - menuRect.width - 8));
+    left = Math.max(8, Math.min(left, ownerWin.innerWidth - menuRect.width - 8));
     let top;
     const fitsAbove = rect.top - menuRect.height - 6 >= 8;
-    const fitsBelow = rect.bottom + menuRect.height + 6 <= window.innerHeight - 8;
+    const fitsBelow = rect.bottom + menuRect.height + 6 <= ownerWin.innerHeight - 8;
     if (prefer === "down" && fitsBelow) top = rect.bottom + 6;
     else if (fitsAbove) top = rect.top - menuRect.height - 6;
     else if (fitsBelow) top = rect.bottom + 6;
-    else top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - menuRect.height - 8));
+    else top = Math.max(8, Math.min(rect.bottom + 6, ownerWin.innerHeight - menuRect.height - 8));
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
     trigger.setAttribute("aria-expanded", "true");
@@ -255,10 +265,10 @@
         trigger.focus();
         return;
       }
-      if (!menu.contains(document.activeElement)) return;
+      if (!menu.contains(ownerDoc.activeElement)) return;
       const buttons = [...menu.querySelectorAll(".columbia-dropdown-option")];
       if (!buttons.length) return;
-      const index = buttons.indexOf(document.activeElement);
+      const index = buttons.indexOf(ownerDoc.activeElement);
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const step = event.key === "ArrowDown" ? 1 : -1;
@@ -288,20 +298,20 @@
       onSelect(next);
     };
     menu.addEventListener("click", onMenuClick);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("resize", onViewportChange);
-    window.addEventListener("scroll", onScroll, true);
+    ownerDoc.addEventListener("pointerdown", onPointerDown, true);
+    ownerDoc.addEventListener("keydown", onKeyDown, true);
+    ownerWin.addEventListener("resize", onViewportChange);
+    ownerWin.addEventListener("scroll", onScroll, true);
     activeDropdown = {
       trigger,
       cleanup() {
         menu.remove();
         trigger.setAttribute("aria-expanded", "false");
         menu.removeEventListener("click", onMenuClick);
-        document.removeEventListener("pointerdown", onPointerDown, true);
-        document.removeEventListener("keydown", onKeyDown, true);
-        window.removeEventListener("resize", onViewportChange);
-        window.removeEventListener("scroll", onScroll, true);
+        ownerDoc.removeEventListener("pointerdown", onPointerDown, true);
+        ownerDoc.removeEventListener("keydown", onKeyDown, true);
+        ownerWin.removeEventListener("resize", onViewportChange);
+        ownerWin.removeEventListener("scroll", onScroll, true);
       },
     };
   }
@@ -647,23 +657,31 @@
     }
   }
 
-  async function copyTextToClipboard(text) {
+  const hasClipboard = () => typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function";
+  async function copyTextToClipboard(text, contextEl = null) {
+    const ownerDoc = getOwnerDoc(contextEl);
+    const ownerWin = getOwnerWin(contextEl);
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      const clip = ownerWin.navigator?.clipboard;
+      if (clip && typeof clip.writeText === "function") {
+        await clip.writeText(text);
+        return true;
+      }
+      if (hasClipboard()) {
         await navigator.clipboard.writeText(text);
         return true;
       }
     } catch {}
     try {
-      const textarea = document.createElement("textarea");
+      const textarea = ownerDoc.createElement("textarea");
       textarea.value = text;
       textarea.setAttribute("readonly", "");
       textarea.style.position = "fixed";
       textarea.style.opacity = "0";
       textarea.style.pointerEvents = "none";
-      document.body.appendChild(textarea);
+      ownerDoc.body.appendChild(textarea);
       textarea.select();
-      const copied = document.execCommand("copy");
+      const copied = ownerDoc.execCommand("copy");
       textarea.remove();
       return copied;
     } catch {
@@ -4048,16 +4066,17 @@ function sameQuestionList(a, b) {
 
     function openImageLightbox(dataUrl, alt = "图片预览") {
       if (!dataUrl || typeof document === "undefined") return;
-      const overlay = document.createElement("div");
+      const ownerDoc = getOwnerDoc(container);
+      const overlay = ownerDoc.createElement("div");
       overlay.className = "columbia-lightbox";
       overlay.setAttribute("role", "dialog");
       overlay.setAttribute("aria-label", alt);
-      const img = document.createElement("img");
+      const img = ownerDoc.createElement("img");
       img.src = dataUrl;
       img.alt = alt;
       overlay.append(img);
       const close = () => {
-        document.removeEventListener("keydown", onKey, true);
+        ownerDoc.removeEventListener("keydown", onKey, true);
         overlay.remove();
       };
       const onKey = (event) => {
@@ -4068,8 +4087,8 @@ function sameQuestionList(a, b) {
         }
       };
       overlay.addEventListener("click", close);
-      document.addEventListener("keydown", onKey, true);
-      (container.ownerDocument?.body || document.body).append(overlay);
+      ownerDoc.addEventListener("keydown", onKey, true);
+      ownerDoc.body.append(overlay);
     }
 
     function fileChipHtml(file, removable = false) {
@@ -4918,12 +4937,13 @@ function sameQuestionList(a, b) {
 
     function positionModelMenu() {
       if (modelMenu.hidden) return;
+      const ownerWin = getOwnerWin(root);
       const bounds = root.getBoundingClientRect();
       const anchor = modelToggleBtn.getBoundingClientRect();
       const left = Math.max(0, bounds.left) + 6;
-      const right = Math.min(window.innerWidth, bounds.right) - 6;
+      const right = Math.min(ownerWin.innerWidth, bounds.right) - 6;
       const top = Math.max(0, bounds.top) + 6;
-      const bottom = Math.min(window.innerHeight, bounds.bottom) - 6;
+      const bottom = Math.min(ownerWin.innerHeight, bounds.bottom) - 6;
       if (right <= left || bottom <= top || !anchor.height) {
         closeModelMenu();
         return;
@@ -4938,19 +4958,38 @@ function sameQuestionList(a, b) {
       modelMenu.style.top = (openAbove ? anchor.top - 6 - modelMenu.offsetHeight : anchor.bottom + 6) + "px";
     }
 
+    let boundModelDoc = null;
+    let boundModelWin = null;
+    function unbindModelMenuListeners() {
+      if (boundModelWin) boundModelWin.removeEventListener("resize", positionModelMenu);
+      if (boundModelDoc) boundModelDoc.removeEventListener("scroll", positionModelMenu, true);
+      boundModelWin = null;
+      boundModelDoc = null;
+    }
+    function syncModelMenuListeners() {
+      const ownerDoc = getOwnerDoc(root);
+      const ownerWin = getOwnerWin(root);
+      if (ownerDoc === boundModelDoc && ownerWin === boundModelWin) return;
+      unbindModelMenuListeners();
+      boundModelDoc = ownerDoc;
+      boundModelWin = ownerWin;
+      ownerWin.addEventListener("resize", positionModelMenu);
+      ownerDoc.addEventListener("scroll", positionModelMenu, true);
+    }
+
     const modelMenuResize = new ResizeObserver(positionModelMenu);
     modelMenuResize.observe(root);
     modelMenuResize.observe(modelToggleBtn);
-    window.addEventListener("resize", positionModelMenu);
-    document.addEventListener("scroll", positionModelMenu, true);
+    syncModelMenuListeners();
     cleanups.push(() => {
       modelMenuResize.disconnect();
-      window.removeEventListener("resize", positionModelMenu);
-      document.removeEventListener("scroll", positionModelMenu, true);
+      unbindModelMenuListeners();
     });
 
     function openModelMenu() {
       const provider = activeSession() ? activeSession().provider : settings.provider;
+      syncModelMenuListeners();
+      syncDocListeners();
       closeFloatingDropdown();
       renderModelMenu();
       modelMenu.hidden = false;
@@ -6377,6 +6416,7 @@ function sameQuestionList(a, b) {
       const cancelBtn = layer.querySelector('[data-rename="cancel"]');
       const sessionId = session.id;
       input.value = session.title === "新会话" ? "" : session.title;
+      const ownerDoc = getOwnerDoc(root);
       const onKey = (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -6385,10 +6425,10 @@ function sameQuestionList(a, b) {
         }
       };
       const close = () => {
-        document.removeEventListener("keydown", onKey, true);
+        ownerDoc.removeEventListener("keydown", onKey, true);
         layer.remove();
       };
-      document.addEventListener("keydown", onKey, true);
+      ownerDoc.addEventListener("keydown", onKey, true);
       layer.addEventListener("mousedown", (event) => {
         if (event.target === layer) close();
       });
@@ -7571,10 +7611,35 @@ function sameQuestionList(a, b) {
         modelToggleBtn.focus();
       }
     };
-    document.addEventListener("pointerdown", onDocPointerDown, true);
-    document.addEventListener("keydown", onDocKeyDown);
-    cleanups.push(() => document.removeEventListener("pointerdown", onDocPointerDown, true));
-    cleanups.push(() => document.removeEventListener("keydown", onDocKeyDown));
+    let boundDoc = null;
+    function unbindDocListeners() {
+      if (!boundDoc) return;
+      boundDoc.removeEventListener("pointerdown", onDocPointerDown, true);
+      boundDoc.removeEventListener("keydown", onDocKeyDown);
+      boundDoc = null;
+    }
+    function syncDocListeners() {
+      const ownerDoc = getOwnerDoc(root);
+      if (ownerDoc === boundDoc) return;
+      unbindDocListeners();
+      boundDoc = ownerDoc;
+      ownerDoc.addEventListener("pointerdown", onDocPointerDown, true);
+      ownerDoc.addEventListener("keydown", onDocKeyDown);
+    }
+    const dockHost = root.closest("[data-dock-host]");
+    const onDockReparent = () => {
+      closeFloatingDropdown();
+      if (!modelMenu.hidden) closeModelMenu();
+      syncModelMenuListeners();
+      syncDocListeners();
+    };
+    syncDocListeners();
+    if (dockHost) dockHost.addEventListener("md-dock-reparent", onDockReparent);
+    cleanups.push(() => {
+      closeFloatingDropdown();
+      unbindDocListeners();
+      if (dockHost) dockHost.removeEventListener("md-dock-reparent", onDockReparent);
+    });
 
     async function init() {
       messagesEl.innerHTML = `<div class="columbia-loading">正在加载 Columbia…</div>`;

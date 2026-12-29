@@ -1,12 +1,24 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "重构回答前工作流为统一时间线（交错思考/工具/ACP plan、实时计时、自动分组与二级详情展开），新增正文示例 Preview/Raw 切换，并提升 token 用量可读性。",
+  "releaseNotes": "统一 Pagella 新版灰绿配色与菜单间距，支持 mord 预览选区右键/快捷键 Ask Columbia，合并发送与停止按钮，并修复独立窗口下切换模型与下拉菜单留在主屏的问题。",
   "changelog": [
+    {
+      "version": "1.2.1",
+      "date": "2026-12-29",
+      "summary": "统一新版配色、支持 mord 预览引用，并修复独立窗口下拉菜单定位",
+      "items": [
+        { "tag": "ui", "text": "对话、设置、菜单与行内改写审查（.cm-columbia-review）统一沿用 Pagella 浅色/深色灰绿配色、圆角与交互高亮" },
+        { "tag": "ui", "text": "为下拉菜单、会话选项和斜杠命令列表增加条目间距；发送与停止回答合并为同一按钮" },
+        { "tag": "feat", "text": "支持通过右键菜单和快捷键（Ctrl+L）调用 Ask Columbia，将 mord 预览选中的文字及对应行号添加到对话" },
+        { "tag": "fix", "text": "修复 Columbia 拖出为独立窗口放到副屏后，提供方/模型/会话等下拉框及模型菜单仍留在原屏幕主窗口或监听器失灵的问题" },
+        { "tag": "fix", "text": "停止 Codex 回答时等待进程退出并读完文件变更事件后再保存撤回检查点；旧线程缺失时自动新建线程并重放本地历史" }
+      ]
+    },
     {
       "version": "1.2.0",
       "date": "2026-12-28",

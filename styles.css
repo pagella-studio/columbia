@@ -530,7 +530,7 @@
   border: 0; border-radius: var(--pagella-radius-sm, 7px); background: transparent; color: var(--col-text); text-align: left; cursor: pointer;
 }
 .columbia-model-option:hover { background: var(--col-accent-soft); }
-.columbia-model-option.selected { background: rgba(128, 128, 128, 0.14); }
+.columbia-model-option.selected { background: var(--col-accent-soft); }
 .columbia-model-option-label { font-size: 11.5px; line-height: 1.35; }
 .columbia-model-option-hint { font-size: 10px; line-height: 1.3; color: var(--col-muted); font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
 .columbia-model-custom { display: flex; gap: 4px; padding-top: 6px; border-top: 1px solid var(--col-border); }
@@ -555,7 +555,7 @@
 }
 .columbia-option-pill::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.4; }
 .columbia-option-pill:hover { background: var(--col-accent-soft); color: var(--col-text); }
-.columbia-option-pill.on { background: rgba(128, 128, 128, 0.14); color: var(--col-text); }
+.columbia-option-pill.on { background: var(--col-accent-soft); color: var(--col-text); }
 .columbia-option-pill.on::before { opacity: 1; }
 .columbia-option-pill[hidden] { display: none; }
 .columbia-dsh-note { flex: none; padding: 0 5px; color: var(--col-muted); font-size: 10.5px; white-space: nowrap; opacity: .85; }
@@ -719,7 +719,7 @@
 
 /* Custom floating dropdowns (appended to body, so tokens are declared locally). */
 .columbia-dropdown-menu {
-  --col-hover: var(--surface-2);
+  --col-hover: var(--surface-2, #eae9e4);
   --col-selected: var(--col-accent-soft);
   position: fixed; z-index: 10000; min-width: 184px; max-width: min(332px, calc(100vw - 16px));
   max-height: min(304px, calc(100vh - 80px)); overflow-y: auto; scroll-padding-block: 6px; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--col-border); border-radius: var(--pagella-radius-md, 10px);
@@ -731,6 +731,7 @@
   margin-block-start: var(--pagella-list-gap, 2px);
 }
 .dark .columbia-dropdown-menu {
+  --col-hover: var(--surface-2, #2b302d);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 .columbia-dropdown-option {
@@ -768,16 +769,16 @@
 
 .columbia-inline-buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .cm-columbia-review {
-  --col-border: var(--border-subtle, #e4e4e7);
-  --col-panel: var(--surface-1, #f7f7f8);
-  --col-text: var(--text-primary, #18181b);
-  --col-muted: var(--text-secondary, #71717a);
+  --col-border: var(--border-subtle, #deded7);
+  --col-panel: var(--surface-1, #f2f2ee);
+  --col-text: var(--text-primary, #292d2a);
+  --col-muted: var(--text-secondary, #626a63);
 }
 .dark .cm-columbia-review {
-  --col-border: #2f2f33;
-  --col-panel: #1b1b1d;
-  --col-text: #f4f4f5;
-  --col-muted: #8d8d96;
+  --col-border: var(--border-subtle, #353b36);
+  --col-panel: var(--surface-1, #191d1a);
+  --col-text: var(--text-primary, #e6e9e4);
+  --col-muted: var(--text-secondary, #aab4ab);
 }
 .columbia-diff { display: flex; flex-direction: column; gap: 7px; line-height: 1.65; }
 .columbia-diff-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10.5px; line-height: 1.4; }

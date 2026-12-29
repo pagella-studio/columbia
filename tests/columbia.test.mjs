@@ -10,7 +10,7 @@ new Function("exports", src.replace("exports.activate = ", [
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
   "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
-  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration };",
+  "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown };",
   "exports.activate = ",
 ].join("\n")))(target);
 const plugin = target.test;
@@ -967,4 +967,88 @@ test("rewind confirmation survives immediate modal remount and resolves on dismi
   const dismissed = plugin.chooseRewind(api, {}, 1);
   modal.render(container(), () => {})();
   assert.equal(await dismissed, "cancel");
+});
+
+
+test("openFloatingDropdown mounts and listens inside detached ownerDocument and ownerWindow", () => {
+  const mainAppended = [];
+  const popupAppended = [];
+  const popupDocEvents = [];
+  const popupWinEvents = [];
+  const mainDocEvents = [];
+  const mainWinEvents = [];
+  const makeMenu = () => ({
+    className: "",
+    innerHTML: "",
+    style: {},
+    setAttribute() {},
+    getBoundingClientRect() { return { width: 200, height: 120 }; },
+    addEventListener() {},
+    removeEventListener() {},
+    contains() { return false; },
+    querySelectorAll() { return []; },
+    remove() { this.removed = true; },
+  });
+  const popupWin = {
+    innerWidth: 640,
+    innerHeight: 480,
+    addEventListener(type) { popupWinEvents.push(type); },
+    removeEventListener(type) { popupWinEvents.push(`off:${type}`); },
+  };
+  const popupDoc = {
+    defaultView: popupWin,
+    activeElement: null,
+    createElement() { return makeMenu(); },
+    body: { appendChild(node) { popupAppended.push(node); } },
+    addEventListener(type) { popupDocEvents.push(type); },
+    removeEventListener(type) { popupDocEvents.push(`off:${type}`); },
+  };
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  globalThis.document = {
+    body: { appendChild(node) { mainAppended.push(node); } },
+    createElement() { throw new Error("must use trigger.ownerDocument.createElement"); },
+    addEventListener(type) { mainDocEvents.push(type); },
+    removeEventListener(type) { mainDocEvents.push(`off:${type}`); },
+  };
+  globalThis.window = {
+    innerWidth: 1920,
+    innerHeight: 1080,
+    addEventListener(type) { mainWinEvents.push(type); },
+    removeEventListener(type) { mainWinEvents.push(`off:${type}`); },
+  };
+  try {
+    const attrs = {};
+    const trigger = {
+      ownerDocument: popupDoc,
+      getBoundingClientRect() { return { left: 500, right: 620, top: 420, bottom: 448 }; },
+      setAttribute(k, v) { attrs[k] = v; },
+      focus() {},
+    };
+    assert.equal(plugin.getOwnerDoc(trigger), popupDoc);
+    assert.equal(plugin.getOwnerWin(trigger), popupWin);
+    plugin.openFloatingDropdown({
+      trigger,
+      options: [{ value: "codex", label: "Codex" }],
+      value: "codex",
+      onSelect() {},
+    });
+    assert.equal(mainAppended.length, 0);
+    assert.equal(popupAppended.length, 1);
+    assert.equal(mainDocEvents.length, 0);
+    assert.equal(mainWinEvents.length, 0);
+    assert.deepEqual(popupDocEvents, ["pointerdown", "keydown"]);
+    assert.deepEqual(popupWinEvents, ["resize", "scroll"]);
+    assert.equal(attrs["aria-expanded"], "true");
+    // Clamped inside popup viewport (640x480), not main viewport (1920x1080).
+    assert.equal(popupAppended[0].style.left, "432px");
+    plugin.closeFloatingDropdown();
+    assert.equal(popupAppended[0].removed, true);
+    assert.equal(attrs["aria-expanded"], "false");
+    assert.ok(popupDocEvents.includes("off:pointerdown"));
+    assert.ok(popupWinEvents.includes("off:resize"));
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+  }
 });
