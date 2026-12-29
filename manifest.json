@@ -1,12 +1,21 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "修复独立窗口下粘贴跑到 MD 编辑区、/ 与 $ 命令补全失效问题，并修复 /grill-me 询问面板与 /new 等本地命令的多项问题。",
+  "releaseNotes": "修复 /grill-me 最终问答提交后续答阶段缺少明确运行中提示的问题。",
   "changelog": [
+    {
+      "version": "1.2.3",
+      "date": "2026-12-29",
+      "summary": "补齐 /grill-me 问答续答阶段的实时运行中提示",
+      "items": [
+        { "tag": "ui", "text": "/grill-me 提交选择后在消息底部显示动态运行状态（有运行中工具时显示具体动作，否则提示“已收到选择，Columbia 正在继续处理…”）" },
+        { "tag": "ui", "text": "续答阶段存在运行中工具时保持工作流时间线展开并显示实时计时；消息头“运行中”增加呼吸圆点" }
+      ]
+    },
     {
       "version": "1.2.2",
       "date": "2026-12-29",

@@ -2200,7 +2200,7 @@ function sameQuestionList(a, b) {
 
     const running = message.status === "running";
     const hasAnswer = Boolean(opts.hasAnswer);
-    const isStreamingActive = running && !hasAnswer;
+    const isStreamingActive = running && (!hasAnswer || Boolean(opts.forceActive));
     const counts = { files: new Set(), edits: 0, reads: 0, searches: 0, commands: 0, running: 0, errors: 0, other: 0 };
     let lastActiveLabel = "";
 
@@ -4601,8 +4601,25 @@ function sameQuestionList(a, b) {
       scheduleComposerFocus();
     }
 
-    function thinkingMarkup() {
-      return `<div class="columbia-thinking"><span></span><span></span><span></span><em>Columbia 正在处理…</em></div>`;
+    function runningStatusLabel(message, roundsCount = 0) {
+      const steps = normalizeWorkflowSteps(message);
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (!step || step.type === "thought") continue;
+        if (step.status === "running" || (step.status !== "done" && step.status !== "error")) {
+          const kind = workflowToolKind(step);
+          const paths = Array.isArray(step.paths) ? step.paths.filter((p) => typeof p === "string" && p) : [];
+          const target = paths.length === 1 ? workflowShortPath(paths[0]) : String(step.detail || step.summary || "").slice(0, 48);
+          const verb = workflowToolLabel(kind, "running", step.name);
+          return target ? `${verb} ${target}` : verb;
+        }
+      }
+      return roundsCount > 0 ? "已收到选择，Columbia 正在继续处理…" : "Columbia 正在处理…";
+    }
+
+    function thinkingMarkup(label = "Columbia 正在处理…", extraClass = "") {
+      const cls = extraClass ? `columbia-thinking ${extraClass}` : "columbia-thinking";
+      return `<div class="${cls}" role="status" aria-live="polite"><span></span><span></span><span></span><em>${escapeHtml(label)}</em></div>`;
     }
 
     function ensureTypewriter(run) {
@@ -5349,12 +5366,19 @@ function sameQuestionList(a, b) {
         const parsedQuestions = allKnownQuestions.length > 0
           ? { content: stripAcpQuestionEcho(displayContent, allKnownQuestions), questions: hasNativeQuestions ? message.questions : [], pending: false }
           : extractColumbiaQuestions(displayContent);
+        const hasActiveToolAfterRounds =
+          message.status === "running" &&
+          rounds.length > 0 &&
+          normalizeWorkflowSteps(message).some((s) => s.type !== "thought" && s.status !== "done" && s.status !== "error");
+        const activeWorkingLabel = message.status === "running"
+          ? runningStatusLabel(message, rounds.length)
+          : "";
         const contentHtml = parsedQuestions.content
           ? renderMarkdown(parsedQuestions.content, {
             exampleViews: !streaming && message.status !== "running",
             rawExamples: rawExamplesByMessage.get(message.id),
           })
-          : (message.status === "running" || parsedQuestions.pending ? thinkingMarkup() : "");
+          : (message.status === "running" || parsedQuestions.pending ? thinkingMarkup(activeWorkingLabel || "Columbia 正在处理…") : "");
         const roundCardsHtml = rounds.map((round, rIdx) =>
           renderQuestionCardsHtml(`${message.id}-r${rIdx}`, round.questions || [], false, null, round.answers || [])
         ).join("");
@@ -5387,11 +5411,22 @@ function sameQuestionList(a, b) {
         const workflowHtml = renderWorkflowHtml(message, {
           choice: workflowChoices.get(`${message.id}:timeline`),
           hasAnswer,
+          forceActive: hasActiveToolAfterRounds,
           thoughtStreaming,
           thoughtDisplay,
           openItems: openWorkflowItemsByMessage.get(message.id),
           renderThoughtMarkdown: (raw) => renderMarkdown(raw, { streaming: thoughtStreaming }),
         });
+        const showFollowWorking =
+          message.status === "running" &&
+          !streaming &&
+          hasAnswer &&
+          !hasNativeQuestions &&
+          !message.pendingPermission &&
+          parsedQuestions.questions.length === 0;
+        const followWorkingHtml = showFollowWorking
+          ? thinkingMarkup(activeWorkingLabel, "columbia-thinking-follow")
+          : "";
         return `<div class="columbia-msg columbia-msg-assistant" data-message-id="${escapeHtml(message.id)}">
           <div class="columbia-msg-head"><span>Columbia</span>${statusLabel ? `<span class="columbia-msg-status ${escapeHtml(message.status || "done")}">${statusLabel}</span>` : ""}</div>
           ${workflowHtml}
@@ -5399,6 +5434,7 @@ function sameQuestionList(a, b) {
           <div class="columbia-msg-content${streaming && parsedQuestions.content ? " is-streaming" : ""}">${contentHtml}</div>
           ${permissionHtml}
           ${questionCardsHtml}
+          ${followWorkingHtml}
           ${message.error ? `<div class="columbia-msg-error">${escapeHtml(message.error)}</div>` : ""}
           ${actions}
           ${usage ? `<div class="columbia-msg-footer"><span class="columbia-msg-usage">${escapeHtml(usage)}</span></div>` : ""}

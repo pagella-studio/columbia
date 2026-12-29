@@ -1144,3 +1144,21 @@ test("question parser handles object options, single ACP payload, and pending st
   const doneHtml = plugin.renderQuestionCardsHtml("m1", parsed.questions, false, {}, null, false);
   assert.match(doneHtml, /已结束/);
 });
+
+
+test("renderWorkflowHtml stays open and active with forceActive after /grill-me continuation", () => {
+  const msg = {
+    id: "m-cont",
+    status: "running",
+    workflowStartedAt: Date.now() - 2500,
+    workflowSteps: [
+      { id: "t1", type: "tool", kind: "read", status: "running", paths: ["C:/repo/notes.md"], detail: "C:/repo/notes.md" },
+    ],
+  };
+  const collapsed = plugin.renderWorkflowHtml(msg, { hasAnswer: true });
+  assert.doesNotMatch(collapsed, /data-workflow="timeline" open/);
+
+  const active = plugin.renderWorkflowHtml(msg, { hasAnswer: true, forceActive: true });
+  assert.match(active, /columbia-workflow-timeline is-streaming" data-workflow="timeline" open/);
+  assert.match(active, /正在读取 notes\.md/);
+});
