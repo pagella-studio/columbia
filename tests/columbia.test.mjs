@@ -1535,6 +1535,63 @@ test("Apply expands partial selections to full lines, deduplicates prefixes, and
   assert.match(src, /onDecision:\s*\(accepted\)\s*=>\s*\{\s*if \(accepted === true\)/);
 });
 
+test("Apply preserves adjacent sentences and supports explicit whole-line examples", () => {
+  const before = "前一句。针对三维宽边界非线性反演问题，采用全局搜索与局部精修协同求解，详细流程如 [@ 图 4-7] 所示。后一句。";
+  const after = "求解时先用差分进化算法在参数范围内进行全局搜索，再用信赖域反射算法进行局部优化，整体流程如 [@ 图 4-7] 所示。";
+  const fragment = "三维宽边界非线性反演问题";
+  const markdown = "前文\r\n" + before + "\r\n后文";
+  const from = markdown.indexOf(fragment);
+  const snapshot = { markdown, selection: { from, to: from + fragment.length } };
+  const result = plugin.resolveExampleApplyTarget(snapshot, [], after);
+  assert.equal(result.expectedText, before);
+  assert.equal(result.proposed, "前一句。" + after + "后一句。");
+  assert.equal(markdown.slice(0, result.from) + result.proposed + markdown.slice(result.to),
+    "前文\r\n前一句。" + after + "后一句。\r\n后文");
+
+  const html = plugin.renderMarkdown("> [!EXAMPLE:LINE]\n> 第一行\n> 第二行", { exampleViews: true });
+  assert.match(html, /data-replace-lines="true"/);
+  assert.equal(plugin.resolveExampleApplyTarget(snapshot, [], "第一行\n第二行", "", true).proposed,
+    "第一行\r\n第二行");
+  const newlineSelection = { markdown: "原行\r\n保留行\r\n末行", selection: { from: 0, to: 4 } };
+  const newlineEdit = plugin.resolveExampleApplyTarget(newlineSelection, [], "新行\n");
+  assert.equal(newlineEdit.expectedText, "原行\r\n保留行");
+  assert.equal(newlineEdit.proposed, "新行\r\n保留行");
+});
+
+test("Apply refuses a same-named document and a stale bound selection", () => {
+  const old = "需要改写的原文";
+  const context = { kind: "selection", docId: "a", path: "C:/w/a/Chapter.md", from: 0, to: old.length, text: old };
+  const sameName = { docId: "b", path: "C:/w/b/Chapter.md", markdown: old, selection: { from: 0, to: old.length } };
+  assert.equal(plugin.resolveExampleApplyTarget(sameName, [context], "改写").ok, false);
+  const stale = { ...sameName, docId: "a", path: "c:\\w\\a\\Chapter.md", markdown: "后来新写的正文" };
+  assert.equal(plugin.resolveExampleApplyTarget(stale, [context], "改写").ok, false);
+  const mixedNewlines = "第一行\r\n第二行\n\n第一行\n第二行";
+  assert.equal(plugin.findTextRangeInDoc(mixedNewlines, "第一行\n第二行").ok, false);
+});
+
+test("Apply changes table cells or replaces exactly the bound table", () => {
+  const before = "| 参数 | 取值 |\r\n| :--- | ---: |\r\n| 液面高度 | 10 |\r\n| 漏点深度 | 20 |";
+  const after = "| 参数 | 取值 |\n| :--- | ---: |\n| 液面高度 | 15 |\n| 漏点深度 | 25 |\n| 直径 | 1 |";
+  const markdown = "前文\r\n\r\n" + before + "\r\n\r\n后文\r\n\r\n" + before;
+  const from = markdown.indexOf("10");
+  const snapshot = { markdown, selection: { from, to: from + 2 } };
+  const cell = plugin.resolveExampleApplyTarget(snapshot, [], "15");
+  assert.equal(cell.expectedText, "| 液面高度 | 10 |");
+  assert.equal(cell.proposed, "| 液面高度 | 15 |");
+  assert.equal(plugin.resolveExampleApplyTarget(snapshot, [], "15 | 99").ok, false);
+  assert.equal(plugin.resolveExampleApplyTarget(snapshot, [], "15 \\| 99").ok, true);
+
+  const table = plugin.resolveExampleApplyTarget(snapshot, [], after);
+  assert.equal(table.expectedText, before);
+  assert.equal(table.proposed, after.replaceAll("\n", "\r\n"));
+  assert.equal(markdown.slice(0, table.from) + table.proposed + markdown.slice(table.to),
+    "前文\r\n\r\n" + table.proposed + "\r\n\r\n后文\r\n\r\n" + before);
+  const withoutBinding = "前文\r\n\r\n" + before + "\r\n\r\n后文\r\n\r\n```md\r\n" + before + "\r\n```";
+  assert.equal(plugin.resolveExampleApplyTarget({ markdown: withoutBinding }, [], after).expectedText, before);
+  assert.equal(plugin.resolveExampleApplyTarget({ markdown }, [], after).ok, false);
+  assert.equal(plugin.resolveExampleApplyTarget({ markdown, selection: { from, to: markdown.length } }, [], after).ok, false);
+});
+
 test("Ask Columbia focus waits for dock reparent / inert release and cancels on outside pointerdown", () => {
   assert.match(src, /dockHostNode\.inert\s*\|\|\s*dockHostNode\.classList\?\.contains\("dock-host-inactive"\)/);
   assert.match(src, /const onDockReparent = \(\) => \{[\s\S]*?flushPendingComposerFocus\(\)/);

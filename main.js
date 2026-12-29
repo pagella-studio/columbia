@@ -1170,13 +1170,13 @@
       return `<div class="columbia-code-block">${headHtml}<pre class="columbia-code"><code>${escapeHtml(cleanCode)}</code></pre></div>`;
     }
 
-    function renderExample(lines, index) {
+    function renderExample(lines, index, replaceLines) {
       const raw = options.rawExamples?.has(String(index));
       const applied = options.appliedExamples?.has(String(index));
       const applyBtnHtml = options.exampleViews
         ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${index}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
         : "";
-      return `<blockquote class="columbia-example" data-columbia-example="${index}" data-mode="${raw ? "raw" : "preview"}">
+      return `<blockquote class="columbia-example" data-columbia-example="${index}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}>
         <div class="columbia-example-switch" role="group" aria-label="Example view">
           <button type="button" data-example-view="preview" aria-pressed="${!raw}">Preview</button>
           <button type="button" data-example-view="raw" aria-pressed="${Boolean(raw)}">Raw</button>
@@ -1314,7 +1314,8 @@
             quoteLines.push(lines[j].replace(/^[ \t]{0,3}>[ \t]?/, ""));
             j += 1;
           }
-          const markedExample = topLevel && /^\[!EXAMPLE\]\s*$/i.test(quoteLines[0]);
+          const marker = topLevel && /^\[!EXAMPLE(:LINE)?\]\s*$/i.exec(quoteLines[0]);
+          const markedExample = Boolean(marker);
           let preceding = i - 1;
           while (preceding >= 0 && !lines[preceding].trim()) preceding -= 1;
           const intro = lines[preceding] || "";
@@ -1322,7 +1323,7 @@
             /(?:示例|示范|参考写法|改写如下|\bexample\b|\bsample\b).*[:：]\s*$/i.test(intro);
           const body = markedExample ? quoteLines.slice(1) : quoteLines;
           html += options?.exampleViews && (markedExample || introducedExample) && body.some((line) => line.trim())
-            ? renderExample(body, exampleIndex++)
+            ? renderExample(body, exampleIndex++, Boolean(marker && marker[1]))
             : `<blockquote>${renderBlocks(body, false)}</blockquote>`;
           i = j - 1;
           continue;
@@ -3434,6 +3435,7 @@ function sameQuestionList(a, b) {
     lines.push("通用写作约定：");
     lines.push("- 只维护标准 Markdown：标题用 #，公式用 $...$ / $$...$$，表格用 GFM 管道表格，图片用 ![说明](路径)，交叉引用严格使用下文配置的语法。");
     lines.push("- 回复中可直接粘贴进文稿的 Markdown 示例，用顶层引用块呈现，首行写 `> [!EXAMPLE]`，其余引用行放原始正文。普通引用、代码示例和分析请沿用常规 Markdown。");
+    lines.push("- 示例改写句内选区时，只返回选区对应的片段。若要替换选区所在的完整行，首行用 `> [!EXAMPLE:LINE]` 并返回这些行的完整新文。改写整张表格时返回完整的 Markdown 表格，包含表头和分隔行。");
     lines.push("- 不要在正文里手写字体、字号、颜色、页边距或缩进空格来模拟 Word 排版；不要把整篇文档包进代码围栏，也不要自行生成 .docx 替代 Markdown。");
     lines.push("- 在 Word 预览与导出中，正文 Markdown 加粗 **...** 会被去除，只有标题和题注使用母版定义的强调样式；不要依赖正文加粗表达重点。");
     lines.push("- 修改已有文件时保留 YAML Frontmatter、原有标题结构和引用标记，只改与用户任务相关的内容。");
@@ -4115,14 +4117,7 @@ function sameQuestionList(a, b) {
     const doc = String(markdown ?? "");
     const needle = String(search ?? "");
     if (!needle) return { ok: false, reason: "待替换的原文片段为空" };
-    const first = doc.indexOf(needle);
-    if (first >= 0) {
-      if (doc.indexOf(needle, first + 1) >= 0) {
-        return { ok: false, reason: "文档中存在多处相同原文，无法唯一定位，请先选中目标内容" };
-      }
-      return { ok: true, from: first, to: first + needle.length, expectedText: needle };
-    }
-    // Retry with CRLF/LF normalized matching while returning exact original document slice.
+    // Check uniqueness across both newline styles and return original offsets.
     const normDoc = doc.replace(/\r\n/g, "\n");
     const normNeedle = needle.replace(/\r\n/g, "\n");
     const normFirst = normDoc.indexOf(normNeedle);
@@ -4149,11 +4144,10 @@ function sameQuestionList(a, b) {
 
   function expandSpanToFullLines(markdown, from, to, rawProposed) {
     const source = String(markdown ?? "");
-    const proposedRaw = String(rawProposed ?? "");
-    const lineStartIdx = source.lastIndexOf("\n", Math.max(0, from - 1));
-    const lineFrom = from === 0 ? 0 : (lineStartIdx >= 0 ? lineStartIdx + 1 : 0);
-    const endProbe = to > from ? to - 1 : to;
-    const lineEndIdx = source.indexOf("\n", endProbe);
+    const eol = source.match(/\r?\n/)?.[0] ?? "\n";
+    const proposedRaw = String(rawProposed ?? "").replace(/\r\n?|\n/g, eol);
+    const lineFrom = from === 0 ? 0 : source.lastIndexOf("\n", from - 1) + 1;
+    const lineEndIdx = source.indexOf("\n", to);
     let lineTo = lineEndIdx >= 0 ? lineEndIdx : source.length;
     if (lineTo > lineFrom && source[lineTo - 1] === "\r") lineTo -= 1;
 
@@ -4161,30 +4155,7 @@ function sameQuestionList(a, b) {
     const suffix = source.slice(to, lineTo);
     const expectedText = source.slice(lineFrom, lineTo);
 
-    // Avoid duplicating untouched leading/trailing text when the user selected
-    // only part of a line (e.g. a heading title) and the model returned the
-    // complete line (which previously produced "### 4.3.2 ### 4.3.2 ...").
-    let keepPrefix = prefix;
-    let keepSuffix = suffix;
-    if (prefix) {
-      const trimmedPrefix = prefix.trimStart();
-      if (
-        proposedRaw.startsWith(prefix) ||
-        (trimmedPrefix && proposedRaw.trimStart().startsWith(trimmedPrefix))
-      ) {
-        keepPrefix = "";
-      }
-    }
-    if (suffix) {
-      const trimmedSuffix = suffix.trimEnd();
-      if (
-        proposedRaw.endsWith(suffix) ||
-        (trimmedSuffix && proposedRaw.trimEnd().endsWith(trimmedSuffix))
-      ) {
-        keepSuffix = "";
-      }
-    }
-    const proposed = keepPrefix + proposedRaw + keepSuffix;
+    const proposed = prefix + proposedRaw + suffix;
     const startLine = source.slice(0, lineFrom).split(/\r?\n/).length;
     return { ok: true, from: lineFrom, to: lineTo, expectedText, proposed, startLine };
   }
@@ -4219,12 +4190,11 @@ function sameQuestionList(a, b) {
   }
 
   function matchesDocPath(actualPath, requestedPath) {
-    if (!requestedPath) return true;
-    if (!actualPath) return false;
+    if (!actualPath || !requestedPath) return false;
     const actual = normalizedPath(actualPath);
-    const req = normalizedPath(requestedPath).replace(/^\.\//, "");
-    if (!req) return true;
-    return actual === req || actual.endsWith(`/${req}`) || basenameOf(actual) === basenameOf(req);
+    const req = normalizedPath(requestedPath).replace(/^(?:\.\/)+/, "");
+    const absolute = /^(?:[a-z]:\/|\/)/.test(req);
+    return actual === req || (!absolute && actual.endsWith(`/${req}`));
   }
 
   function extractLineHints(text) {
@@ -4247,6 +4217,22 @@ function sameQuestionList(a, b) {
       }
     }
     return hints;
+  }
+
+  function markdownTableCells(line) {
+    const cells = String(line ?? "").trim().split(/(?<!\\)\|/);
+    if (cells.length < 2) return [];
+    if (cells[0] === "") cells.shift();
+    if (cells.at(-1) === "") cells.pop();
+    return cells.map((cell) => cell.trim());
+  }
+
+  function isMarkdownTableHeader(header, delimiter) {
+    if (!header?.trim() || /^(?: {4}|\t| {0,3}(?:#{1,6}\s|>|[-+*]\s))/.test(header)) return false;
+    const cells = markdownTableCells(header);
+    const separators = markdownTableCells(delimiter);
+    return cells.length > 0 && cells.length === separators.length &&
+      separators.every((cell) => /^:?-+:?$/.test(cell));
   }
 
   function splitMarkdownBlocksForMatch(markdown) {
@@ -4306,6 +4292,22 @@ function sameQuestionList(a, b) {
         lineNo += 1;
         continue;
       }
+      if (isMarkdownTableHeader(line, rawLines[i + 2])) {
+        flush();
+        let last = i + 2;
+        while (markdownTableCells(rawLines[last + 2]).length &&
+               !isMarkdownTableHeader(rawLines[last + 2], rawLines[last + 4])) {
+          last += 2;
+        }
+        const tableText = rawLines.slice(i, last + 1).join("");
+        const endLine = lineNo + (last - i) / 2;
+        const end = lineStart + tableText.length;
+        blocks.push({ from: lineStart, to: end, startLine: lineNo, endLine, text: tableText, isTable: true });
+        offset = end + (rawLines[last + 1] || "").length;
+        lineNo = endLine + 1;
+        i = last;
+        continue;
+      }
       if (!trimmed) {
         flush();
       } else if (/^ {0,3}#{1,6}\s+/.test(line)) {
@@ -4330,6 +4332,74 @@ function sameQuestionList(a, b) {
     }
     flush();
     return blocks;
+  }
+
+  function isWholeMarkdownTable(text) {
+    const example = text.trim();
+    const blocks = example.includes("\n") ? splitMarkdownBlocksForMatch(example) : [];
+    return blocks.length === 1 && blocks[0].isTable && blocks[0].text === example;
+  }
+
+  function expandExampleSelection(doc, from, to, proposedText, replaceLines) {
+    const end = to > from && doc[to - 1] === "\n"
+      ? to - (doc[to - 2] === "\r" ? 2 : 1)
+      : to;
+    const lineFrom = from === 0 ? 0 : doc.lastIndexOf("\n", from - 1) + 1;
+    const lineEnd = doc.indexOf("\n", end);
+    const lineTo = lineEnd < 0 ? doc.length : lineEnd - (doc[lineEnd - 1] === "\r" ? 1 : 0);
+    const line = doc.slice(lineFrom, lineTo);
+    const proposed = proposedText.trim();
+    const wholeTable = isWholeMarkdownTable(proposed);
+    const inTable = doc.includes("|") && (wholeTable || markdownTableCells(line).length)
+      ? splitMarkdownBlocksForMatch(doc).filter((block) => block.isTable && block.from < to && block.to >= from)
+      : [];
+    if (wholeTable && inTable.length) {
+      const [table] = inTable;
+      if (inTable.length !== 1 || from < table.from || end > table.to) {
+        return { ok: false, reason: "请选择一张表格内的内容后再应用整表修改" };
+      }
+      return expandSpanToFullLines(doc, table.from, table.to, proposed);
+    }
+    const oldHeading = /^ {0,3}#{1,6}\s+/.test(line);
+    const newHeading = /^#{1,6}\s+/.test(proposed);
+    const prefix = doc.slice(lineFrom, from);
+    const suffix = doc.slice(end, lineTo);
+    const retainsEdges = (prefix || suffix) && (!prefix || proposedText.startsWith(prefix)) &&
+      (!suffix || proposedText.endsWith(suffix));
+    const wholeLines = replaceLines || (oldHeading && newHeading) || retainsEdges ||
+      (wholeTable && !prefix && !suffix);
+    if (wholeTable && !wholeLines) {
+      return { ok: false, reason: "整表修改需要选中目标表格或完整的原文行" };
+    }
+    if (!wholeLines && !inTable.length && !line.includes("\n") && !proposed.includes("\n") &&
+        !/^\s*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|\|)/.test(line) &&
+        /[。！？.!?][”’」』）)"']*$/.test(proposed)) {
+      const segments = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(line);
+      const sentence = segments.containing(from - lineFrom);
+      if (sentence) {
+        const text = sentence.segment.trim();
+        const start = lineFrom + sentence.index + sentence.segment.indexOf(text);
+        const stop = start + text.length;
+        if (from >= start && end <= stop && (from > start || end < stop) &&
+            /[。！？.!?][”’」』）)"']*$/.test(text) &&
+            proposed.length >= Math.max(12, end - from, text.length / 2)) {
+          return expandSpanToFullLines(doc, start, stop, proposed);
+        }
+      }
+    }
+    const result = wholeLines
+      ? expandSpanToFullLines(doc, lineFrom, lineTo, proposedText)
+      : expandSpanToFullLines(doc, from, to, proposedText);
+    if (inTable.length) {
+      const [table] = inTable;
+      const next = doc.slice(table.from, result.from) + result.proposed + doc.slice(result.to, table.to);
+      const columns = (text) => text.split(/\r?\n/).map((row) => markdownTableCells(row).length).join(",");
+      if (inTable.length !== 1 || result.from < table.from || result.to > table.to ||
+          !isWholeMarkdownTable(next) || columns(table.text) !== columns(next)) {
+        return { ok: false, reason: "这项修改会改变表格结构，请返回完整表格后再应用" };
+      }
+    }
+    return result;
   }
 
   function normalizeForMatch(text) {
@@ -4406,8 +4476,9 @@ function sameQuestionList(a, b) {
     if (!doc.trim() || !example) {
       return { ok: false, reason: "未能定位目标位置，请先在编辑器中选中要替换的原文" };
     }
+    const exampleIsTable = isWholeMarkdownTable(example);
     const exact = findTextRangeInDoc(doc, example);
-    if (exact.ok) {
+    if (exact.ok && !exampleIsTable) {
       return expandSpanToFullLines(doc, exact.from, exact.to, exampleText);
     }
     const blocks = splitMarkdownBlocksForMatch(doc);
@@ -4422,6 +4493,7 @@ function sameQuestionList(a, b) {
     for (let i = 0; i <= blocks.length - windowSize; i++) {
       const first = blocks[i];
       const last = blocks[i + windowSize - 1];
+      if (exampleIsTable ? first !== last || !first.isTable : blocks.slice(i, i + windowSize).some((block) => block.isTable)) continue;
       const text = doc.slice(first.from, last.to);
       const score = scoreBlockMatch(
         text,
@@ -4447,23 +4519,27 @@ function sameQuestionList(a, b) {
     return { ok: false, reason: "未能唯一定位目标段落，请先在编辑器中选中要替换的原文再点击「应用」" };
   }
 
-  function resolveExampleApplyTarget(snapshot, priorContexts, proposedText, hintText = "") {
+  function resolveExampleApplyTarget(snapshot, priorContexts, proposedText, hintText = "", replaceLines = false) {
     if (!snapshot || typeof snapshot.markdown !== "string") {
       return { ok: false, reason: "请先打开要应用的 Markdown 文档" };
     }
     const doc = snapshot.markdown;
     const hasProposed = typeof proposedText === "string";
     const finalize = (from, to, expectedText) => {
-      if (hasProposed) return expandSpanToFullLines(doc, from, to, proposedText);
+      if (hasProposed) return expandExampleSelection(doc, from, to, proposedText, replaceLines);
       const startLine = doc.slice(0, from).split(/\r?\n/).length;
       return { ok: true, from, to, expectedText, startLine };
     };
-    const selections = (Array.isArray(priorContexts) ? priorContexts : []).filter((item) => {
-      if (!item || item.kind !== "selection" || !item.text) return false;
-      if (item.docId && snapshot.docId && item.docId === snapshot.docId) return true;
-      if (item.path && snapshot.path && matchesDocPath(snapshot.path, item.path)) return true;
+    const contextSelections = (Array.isArray(priorContexts) ? priorContexts : [])
+      .filter((item) => item?.kind === "selection" && item.text);
+    const selections = contextSelections.filter((item) => {
+      if (item.path) return matchesDocPath(snapshot.path, item.path);
+      if (item.docId) return item.docId === snapshot.docId;
       return !item.docId && !item.path;
     });
+    if (contextSelections.length && !selections.length) {
+      return { ok: false, reason: "当前文档与会话中的选区不一致，请打开原文档" };
+    }
     if (selections.length === 1) {
       const ctx = selections[0];
       const from = Number(ctx.from);
@@ -4475,13 +4551,14 @@ function sameQuestionList(a, b) {
       if (located.ok) {
         return finalize(located.from, located.to, located.expectedText);
       }
+      return located;
     }
     const sel = snapshot.selection;
-    if (sel && Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.to > sel.from && sel.to <= doc.length) {
+    if (sel && Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.from >= 0 && sel.to > sel.from && sel.to <= doc.length) {
       const expectedText = doc.slice(sel.from, sel.to);
       return finalize(sel.from, sel.to, expectedText);
     }
-    if (hasProposed && proposedText.trim()) {
+    if (!contextSelections.length && hasProposed && proposedText.trim()) {
       return autoLocateExampleTarget(doc, proposedText, hintText);
     }
     return { ok: false, reason: "请先在编辑器中选中要替换的原文，再点击「应用」" };
@@ -8565,7 +8642,8 @@ function sameQuestionList(a, b) {
         const msgId = applyExampleBtn.closest(".columbia-msg-assistant")?.dataset.messageId || "";
         const rawText = rawEl ? String(rawEl.value || "") : "";
         if (msgId && rawText) {
-          void applyExampleToEditor(msgId, applyExampleBtn, rawText);
+          const replaceLines = example.dataset.replaceLines === "true";
+          void applyExampleToEditor(msgId, applyExampleBtn, rawText, replaceLines);
         }
         return;
       }
@@ -8846,29 +8924,31 @@ function sameQuestionList(a, b) {
       let snapshot = null;
       try { snapshot = api.editor.getSnapshot(); } catch {}
       if (!requestedPath) return snapshot;
-      if (snapshot && matchesDocPath(snapshot.path, requestedPath)) return snapshot;
       if (!api.workspace || typeof api.workspace.openFile !== "function") return null;
-      let fullPath = "";
-      const openTabs = typeof api.workspace.getOpenTabs === "function" ? (api.workspace.getOpenTabs() || []) : [];
-      const tabMatch = openTabs.find((tab) => tab && tab.path && matchesDocPath(tab.path, requestedPath));
-      if (tabMatch) {
-        fullPath = tabMatch.path;
-      } else if (/^[a-zA-Z]:[\\/]|^\//.test(requestedPath)) {
-        fullPath = requestedPath;
-      } else {
-        const folders = typeof api.workspace.getFolders === "function" ? (api.workspace.getFolders() || []) : [];
-        if (folders.length === 1) {
+      let fullPath = requestedPath;
+      if (!/^(?:[a-z]:\/|\/)/.test(normalizedPath(requestedPath))) {
+        const relative = requestedPath.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+        if (relative.split("/").some((part) => !part || part === "..")) return null;
+        const tabs = api.workspace.getOpenTabs?.() || [];
+        const matching = [...new Map(tabs.filter((tab) => matchesDocPath(tab?.path, relative))
+          .map((tab) => [normalizedPath(tab.path), tab.path])).values()];
+        if (matching.length > 1) return null;
+        if (matching.length === 1) {
+          fullPath = matching[0];
+        } else {
+          const folders = api.workspace.getFolders?.() || [];
+          if (folders.length !== 1) return null;
           const sep = folders[0].includes("\\") ? "\\" : "/";
-          fullPath = `${folders[0].replace(/[\\/]+$/, "")}${sep}${requestedPath.replace(/^[.\\/]+/, "").replace(/[\\/]+/g, sep)}`;
+          fullPath = `${folders[0].replace(/[\\/]+$/, "")}${sep}${relative.replaceAll("/", sep)}`;
         }
       }
-      if (!fullPath) return null;
+      if (snapshot && matchesDocPath(snapshot.path, fullPath)) return snapshot;
       try {
         await api.workspace.openFile(fullPath);
       } catch {
         return null;
       }
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 40 && !disposed; i++) {
         await new Promise((resolve) => setTimeout(resolve, 25));
         try { snapshot = api.editor.getSnapshot(); } catch {}
         if (snapshot && matchesDocPath(snapshot.path, fullPath)) return snapshot;
@@ -8876,7 +8956,8 @@ function sameQuestionList(a, b) {
       return null;
     };
 
-    const applyExampleToEditor = async (messageId, btnEl, rawText) => {
+    let applyAttempt = 0;
+    const applyExampleToEditor = async (messageId, btnEl, rawText, replaceLines) => {
       const session = activeSession();
       if (!session) return;
       const msgIdx = session.messages.findIndex((item) => item.id === messageId);
@@ -8891,11 +8972,17 @@ function sameQuestionList(a, b) {
       const priorContexts = priorUser && Array.isArray(priorUser.contexts) ? priorUser.contexts : [];
       const uniqueSel = priorContexts.filter((c) => c && c.kind === "selection" && c.path);
       const targetPath = uniqueSel.length === 1 ? uniqueSel[0].path : "";
+      const attempt = ++applyAttempt;
       const snapshot = await resolveSnapshotForPath(targetPath);
+      if (disposed || attempt !== applyAttempt) return;
+      if (!snapshot && targetPath) {
+        api.notify("无法唯一打开会话选区所在的文档，请先打开原文档");
+        return;
+      }
       const exampleIdx = String(btnEl?.dataset?.exampleApply ?? "");
       const assistantMsg = session.messages[msgIdx];
       const hintText = assistantMsg ? String(assistantMsg.content || "") : "";
-      const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText);
+      const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText, replaceLines);
       if (!resolved.ok) {
         api.notify(resolved.reason);
         return;
