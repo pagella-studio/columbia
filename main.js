@@ -494,7 +494,9 @@
     if (!message || !baseline) return;
     run.baseline = null;
     const post = await readSnapshot(api, cwd);
-    const changes = [];
+    // A native question is another execution phase of the same user turn.
+    // Retain earlier changes instead of replacing their checkpoint with this phase.
+    const changesByPath = new Map((run.previousCheckpointChanges || []).map(change => [normalizedPath(change.path), change]));
     for (const key of new Set([...baseline.keys(), ...post.keys()])) {
       const old = baseline.get(key), next = post.get(key);
       const before = old?.content ?? null, after = next?.content ?? null;
@@ -503,12 +505,20 @@
         run.message.untracked = true;
         continue;
       }
-      changes.push({ path: (next || old).path, before, after });
+      const earlier = changesByPath.get(key);
+      if (earlier && earlier.after !== before) {
+        throw new Error("两次执行之间文稿已有其他修改，无法安全合并检查点");
+      }
+      changesByPath.set(key, { path: (next || old).path, before: earlier ? earlier.before : before, after });
     }
+    const changes = [...changesByPath.values()].filter(change => change.before !== change.after);
     if (changes.length) {
       await api.storage.set(checkpointStorageKey(run.session.id, message.id), {
         version: 2, scope, root: cwd, sessionId: run.session.id, messageId: message.id, changes,
       });
+    }
+    if (!changes.length && run.previousCheckpointChanges?.length) {
+      await api.storage.delete(checkpointStorageKey(run.session.id, message.id));
     }
     message.checkpoint = changes.length ? "ready" : "empty";
     if (message.untracked) api.notify("发现没有文件工具记录的变化，撤回不会触碰这些文件");
@@ -7475,6 +7485,76 @@ function sameQuestionList(a, b) {
       finishRun(run, { status: "canceled", error: "已停止" });
     }
 
+    function validateRunContext(ctx, write) {
+      if (!ctx.cwd) throw new Error("请先打开文稿目录或工作区，避免在应用安装目录运行");
+      if (ctx.docPath && !isPathInside(ctx.docPath, ctx.cwd) && !ctx.snapshot?.isVirtual) {
+        throw new Error("当前文稿不在工作区中，请切换工作区或关闭此文稿");
+      }
+      if (write && [...activeRuns.values()].some(run => !run.review && writable(run.provider, run.cfg) &&
+        (isPathInside(run.cwd, ctx.cwd) || isPathInside(ctx.cwd, run.cwd)))) {
+        throw new Error("这个工作区正在执行写入任务，请等待完成后再发送");
+      }
+    }
+
+    function validateRunDocument(ctx) {
+      const current = resolveWorkspaceContext(api);
+      if (current.snapshot?.selection?.from !== ctx.snapshot?.selection?.from ||
+          current.snapshot?.selection?.to !== ctx.snapshot?.selection?.to || current.snapshot?.docId !== ctx.snapshot?.docId || current.snapshot?.markdown !== ctx.snapshot?.markdown) {
+        throw new Error("文稿已切换或改动，请核对后重新发送");
+      }
+    }
+
+    async function prepareRunBaseline(ctx, write, valid, capture = write) {
+      if (write && ctx.snapshot?.dirty && ctx.docPath && !ctx.snapshot.isVirtual) {
+        const tab = api.workspace.getOpenTabs().find(t => t.id === ctx.snapshot.docId);
+        const disk = await api.workspace.readFile(ctx.docPath);
+        if (!valid()) return null;
+        if (!tab || disk !== tab.savedContent || resolveWorkspaceContext(api).snapshot?.docId !== tab.id) {
+          throw new Error("文稿已变化，请先核对并保存当前文稿");
+        }
+        await api.workspace.saveActiveDoc();
+        if (!valid()) return null;
+        if (await api.workspace.readFile(ctx.docPath) !== ctx.snapshot.markdown) {
+          throw new Error("当前文稿未保存成功，已停止发送");
+        }
+      }
+      if (!valid()) return null;
+      let baseline = null;
+      if (capture) {
+        try { baseline = await readSnapshot(api, ctx.cwd); }
+        catch (error) {
+          if (!valid()) return null;
+          if (!await confirmModal(api, {
+            title: "文件检查点不可用",
+            message: "无法创建完整的文件检查点：" + errorMessage(error) + "\n本轮只能撤回对话，仍要发送吗？",
+            confirmLabel: "仍要发送",
+          })) return null;
+        }
+      }
+      if (!valid()) return null;
+      return { baseline };
+    }
+
+    async function previousContinuationChanges(session, userMsg, ctx, scope) {
+      if (userMsg.checkpoint === "empty") return [];
+      if (userMsg.checkpoint !== "ready") throw new Error("此前的文件检查点不可用");
+      const cp = await api.storage.get(checkpointStorageKey(session.id, userMsg.id));
+      if (!cp || cp.version !== 2 || cp.scope !== scope || normalizedPath(cp.root) !== normalizedPath(ctx.cwd) ||
+          cp.sessionId !== session.id || cp.messageId !== userMsg.id || !Array.isArray(cp.changes) || !cp.changes.length) {
+        throw new Error("此前的文件检查点缺失或不匹配");
+      }
+      const paths = new Set();
+      for (const item of cp.changes) {
+        const key = normalizedPath(item?.path);
+        if (!item || !isPathInside(item.path, ctx.cwd) || paths.has(key) ||
+            ![item.before, item.after].every(value => value === null || typeof value === "string")) {
+          throw new Error("此前的文件检查点内容无效");
+        }
+        paths.add(key);
+      }
+      return cp.changes;
+    }
+
     async function handleSend(retry = null, retryContexts = null, retryFiles = null, retryImages = null) {
       if (!ready || disposed || checkpointBusy || rewindInFlight) return;
       stickToBottom = true;
@@ -7524,15 +7604,8 @@ function sameQuestionList(a, b) {
       try {
         const command = await prepareCommand(value, provider, ctx);
         if (!command || !valid()) return false;
-        if (!ctx.cwd) throw new Error("请先打开文稿目录或工作区，避免在应用安装目录运行");
-        if (ctx.docPath && !isPathInside(ctx.docPath, ctx.cwd) && !ctx.snapshot?.isVirtual) {
-          throw new Error("当前文稿不在工作区中，请切换工作区或关闭此文稿");
-        }
         const write = !command.review && writable(provider, cfg);
-        if (write && [...activeRuns.values()].some(run => !run.review && writable(run.provider, run.cfg) &&
-          (isPathInside(run.cwd, ctx.cwd) || isPathInside(ctx.cwd, run.cwd)))) {
-          throw new Error("这个工作区正在执行写入任务，请等待完成后再发送");
-        }
+        validateRunContext(ctx, write);
         if (session.messages.length && session.scope !== scope) {
           const droppedContexts = attachedContexts.length > 0;
           session = createSession({ provider, persist: false });
@@ -7542,38 +7615,10 @@ function sameQuestionList(a, b) {
             ? "工作区已变化，已开启独立会话，原工作区的选区上下文未发送"
             : "工作区已变化，已开启独立会话，旧历史仍保留在近期会话中");
         }
-        if (write && ctx.snapshot?.dirty && ctx.docPath && !ctx.snapshot.isVirtual) {
-          const tab = api.workspace.getOpenTabs().find(t => t.id === ctx.snapshot.docId);
-          const disk = await api.workspace.readFile(ctx.docPath);
-          if (!valid()) return;
-          if (!tab || disk !== tab.savedContent || resolveWorkspaceContext(api).snapshot?.docId !== tab.id) {
-            throw new Error("文稿已变化，请先核对并保存当前文稿");
-          }
-          await api.workspace.saveActiveDoc();
-          if (!valid()) return;
-          if (await api.workspace.readFile(ctx.docPath) !== ctx.snapshot.markdown) {
-            throw new Error("当前文稿未保存成功，已停止发送");
-          }
-        }
-        if (!valid()) return;
-        let baseline = null;
-        if (write) {
-          try { baseline = await readSnapshot(api, ctx.cwd); }
-          catch (error) {
-            if (!valid()) return;
-            if (!await confirmModal(api, {
-              title: "文件检查点不可用",
-              message: "无法创建完整的文件检查点：" + errorMessage(error) + "\n本轮只能撤回对话，仍要发送吗？",
-              confirmLabel: "仍要发送",
-            })) return;
-          }
-        }
-        if (!valid()) return;
-        const current = resolveWorkspaceContext(api);
-        if (current.snapshot?.selection?.from !== ctx.snapshot?.selection?.from ||
-            current.snapshot?.selection?.to !== ctx.snapshot?.selection?.to || current.snapshot?.docId !== ctx.snapshot?.docId || current.snapshot?.markdown !== ctx.snapshot?.markdown) {
-          throw new Error("文稿已切换或改动，请核对后重新发送");
-        }
+        const prepared = await prepareRunBaseline(ctx, write, valid);
+        if (!prepared || !valid()) return false;
+        validateRunDocument(ctx);
+        const { baseline } = prepared;
         const shouldAutoName = session.title === "新会话" && !session.titleManuallyRenamed;
         const message = { id: uid("msg"), role: "user", content: rawValue, contexts: attachedContexts.map((context) => ({ ...context })), images: attachedImages.map((img) => ({ ...img })), files: attachedFiles.map((file) => ({ ...file })), status: "done", createdAt: Date.now(),
           scope, checkpoint: write ? "unavailable" : "empty" };
@@ -8877,12 +8922,12 @@ function sameQuestionList(a, b) {
       const qState = ensureQuestionState(messageId, qIndex);
       qState.other = String(value || "");
     };
-    const submitQuestions = (messageId) => {
+    const submitQuestions = async (messageId) => {
       const session = activeSession();
-      if (!session || activeRuns.has(session.id)) return;
+      if (!ready || disposed || checkpointBusy || rewindInFlight || !session || activeRuns.has(session.id)) return;
       const message = session.messages.find((item) => item.id === messageId);
       const questions = getQuestionList(messageId);
-      if (!message || !questions.length) return;
+      if (!message || message !== session.messages.at(-1) || message.status === "running" || !questions.length) return;
       const state = questionDrafts[messageId] || {};
       const lines = [];
       const answers = [];
@@ -8903,59 +8948,120 @@ function sameQuestionList(a, b) {
       const hasNative = Array.isArray(message.questions) && message.questions.length > 0;
       if (session.provider === "antigravity" && hasNative) {
         const ctx = resolveWorkspaceContext(api);
-        if (!ctx.cwd) {
-          api.notify("请先打开文稿目录或工作区，避免在应用安装目录运行");
-          return;
-        }
-        delete questionDrafts[messageId];
-        // Same-turn inline continuation: keep the answered card inside this
-        // assistant message without spawning a new user chat bubble.
-        const rounds = Array.isArray(message.questionRounds) ? [...message.questionRounds] : [];
-        const toolCallId = message.questionsToolCallId ? String(message.questionsToolCallId) : "";
-        rounds.push({
-          questions: message.questions,
-          answers,
-          ...(toolCallId ? { toolCallIds: [toolCallId] } : {}),
-        });
-        message.questionRounds = rounds;
-        if (Array.isArray(message.timelineBlocks)) {
-          appendTimelineQuestion(message, message.questions, answers, toolCallId ? [toolCallId] : []);
-          appendTimelineWaitingThought(message);
-        }
-        delete message.questions;
-        delete message.questionsToolCallId;
-        delete message.questionAnswers;
-        const oldTw = streamTypewriters.get(message.id);
-        if (oldTw) {
-          if (oldTw.raf != null) cancelAnimationFrame(oldTw.raf);
-          oldTw.done = true;
-          streamTypewriters.delete(message.id);
-        }
-        message.status = "running";
-        message.error = "";
         const scope = scopeOf(ctx);
         const cfg = { ...settings.providers.antigravity };
-        const userMsg = [...session.messages].reverse().find((item) => item.role === "user") || { scope, checkpoint: "empty" };
-        const run = {
-          id: uid("run"), session, assistant: message, provider: "antigravity", finished: false,
-          handle: null, turn: null, cwd: ctx.cwd, scope, cfg,
-          message: userMsg, baseline: null, review: false, edited: new Set(), tools: new Map(),
-        };
-        activeRuns.set(session.id, run);
-        session.updatedAt = Date.now();
-        persistSessions();
-        queueRender();
-        const buildReplayPrompt = () => buildChatPromptWithMeta(
-          api,
-          { ...session, replayHistory: true, messages: [...session.messages] },
-          answerText,
-          "",
-          [],
-          [],
-          [],
-          { forceFullRules: true },
-        );
-        startAntigravityRun(run, session, answerText, buildReplayPrompt, { isQuestionContinuation: true });
+        const write = writable("antigravity", cfg);
+        const userMsg = [...session.messages].reverse().find((item) => item.role === "user");
+        const binding = JSON.stringify(["antigravity", cfg, scope]);
+        const revision = ++sendRevision;
+        const draftSignature = JSON.stringify(state);
+        const valid = () => !disposed && revision === sendRevision && session === activeSession()
+          && session.provider === "antigravity" && scopeOf(resolveWorkspaceContext(api)) === scope
+          && JSON.stringify(cfg) === JSON.stringify(settings.providers.antigravity)
+          && message === session.messages.at(-1) && Boolean(message.questions?.length)
+          && !activeRuns.has(session.id)
+          && JSON.stringify(questionDrafts[messageId] || {}) === draftSignature;
+        checkpointBusy = true;
+        updateComposerState();
+        try {
+          validateRunContext(ctx, write);
+          if (!userMsg || session.scope !== scope || userMsg.scope !== scope ||
+              (session.boundCwd && normalizedPath(session.boundCwd) !== normalizedPath(ctx.cwd))) {
+            throw new Error("请返回原工作区后再继续回答");
+          }
+          if (session.binding && session.binding !== binding) {
+            throw new Error("会话的运行设置已变化，请恢复原设置后再继续回答");
+          }
+
+          let previousCheckpointChanges = null;
+          if (write) {
+            try { previousCheckpointChanges = await previousContinuationChanges(session, userMsg, ctx, scope); }
+            catch (error) {
+              if (!valid()) return;
+              if (!await confirmModal(api, {
+                title: "文件检查点不可用",
+                message: errorMessage(error) + "\n本轮只能撤回对话，仍要继续回答吗？",
+                confirmLabel: "仍要继续",
+              })) return;
+            }
+          }
+          if (!valid()) return;
+          const prepared = await prepareRunBaseline(ctx, write, valid, write && previousCheckpointChanges !== null);
+          if (!prepared || !valid()) return;
+          validateRunDocument(ctx);
+          // Do not mark an incomplete earlier phase as a fully restorable turn.
+          const baseline = write && previousCheckpointChanges === null ? null : prepared.baseline;
+          if (write) {
+            const previousStatus = userMsg.checkpoint;
+            userMsg.checkpoint = "unavailable";
+            // Persist the invalidation before allowing another write phase, so
+            // interruption cannot leave a stale earlier checkpoint advertised.
+            if (!await persistSessions() || !valid()) {
+              userMsg.checkpoint = previousStatus;
+              await persistSessions();
+              return;
+            }
+            try { validateRunDocument(ctx); }
+            catch (error) {
+              userMsg.checkpoint = previousStatus;
+              await persistSessions();
+              throw error;
+            }
+          }
+          delete questionDrafts[messageId];
+          // Same-turn inline continuation: keep the answered card inside this
+          // assistant message without spawning a new user chat bubble.
+          const rounds = Array.isArray(message.questionRounds) ? [...message.questionRounds] : [];
+          const toolCallId = message.questionsToolCallId ? String(message.questionsToolCallId) : "";
+          rounds.push({
+            questions: message.questions,
+            answers,
+            ...(toolCallId ? { toolCallIds: [toolCallId] } : {}),
+          });
+          message.questionRounds = rounds;
+          if (Array.isArray(message.timelineBlocks)) {
+            appendTimelineQuestion(message, message.questions, answers, toolCallId ? [toolCallId] : []);
+            appendTimelineWaitingThought(message);
+          }
+          delete message.questions;
+          delete message.questionsToolCallId;
+          delete message.questionAnswers;
+          const oldTw = streamTypewriters.get(message.id);
+          if (oldTw) {
+            if (oldTw.raf != null) cancelAnimationFrame(oldTw.raf);
+            oldTw.done = true;
+            streamTypewriters.delete(message.id);
+          }
+          message.status = "running";
+          message.error = "";
+          const run = {
+            id: uid("run"), session, assistant: message, provider: "antigravity", finished: false,
+            handle: null, turn: null, cwd: ctx.cwd, scope, cfg,
+            message: userMsg, baseline, previousCheckpointChanges, review: false, edited: new Set(), tools: new Map(),
+          };
+          session.binding = binding;
+          session.boundCwd = ctx.cwd;
+          activeRuns.set(session.id, run);
+          session.updatedAt = Date.now();
+          persistSessions();
+          queueRender();
+          const buildReplayPrompt = () => buildChatPromptWithMeta(
+            api,
+            { ...session, replayHistory: true, messages: [...session.messages] },
+            answerText,
+            "",
+            [],
+            [],
+            [],
+            { forceFullRules: true },
+          );
+          startAntigravityRun(run, session, answerText, buildReplayPrompt, { isQuestionContinuation: true });
+        } catch (error) {
+          if (!disposed) api.notify(errorMessage(error));
+        } finally {
+          checkpointBusy = false;
+          if (!disposed) { updateComposerState(); queueRender(); }
+        }
         return;
       }
       delete questionDrafts[messageId];
