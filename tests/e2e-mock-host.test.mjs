@@ -484,7 +484,7 @@ async function flushMicrotasks(turns = 12) {
   }
 }
 
-function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = null }) {
+function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = null, acp = null }) {
   const { doc, win, flushRaf, timers } = createFakeHostEnv();
   const storage = new Map();
   if (storedSessions) storage.set("sessions", storedSessions);
@@ -552,7 +552,7 @@ function mountColumbiaWithMockHost({ docMarkdown, selection, storedSessions = nu
       applyRangeEdit: () => ({ ok: true }),
     },
     process: {
-      spawn: () => { throw new Error("not used in mock test"); },
+      spawn: (opts) => { if (acp) return acp.spawn(opts); throw new Error("not used in mock test"); },
       agentCatalog: async () => [],
     },
   };
@@ -911,6 +911,184 @@ test("E2E mock host: Ask Columbia in detached window blurs main editor, calls po
     popupEnv.flushRaf(3);
     assert.equal(popupFocusCalls, settledCalls, "must stop retrying once ownerDoc.hasFocus() is true");
     popupEnv.timers.forEach((t) => globalThis.clearTimeout(t));
+  } finally {
+    env.dispose();
+  }
+});
+
+function createPermissionAcpFixture() {
+  const sent = [];
+  let processEvent;
+  let promptId;
+  let failNextResponse = false;
+  const deliver = (msg) => processEvent({ type: "stdout", line: JSON.stringify({ jsonrpc: "2.0", ...msg }) });
+  return {
+    sent,
+    spawn: async (opts) => {
+      if (!opts.args.includes("acp")) {
+        // Antigravity's independent model-list process.
+        queueMicrotask(() => opts.onEvent({ type: "exit", code: 0 }));
+        return { kill: async () => {} };
+      }
+      processEvent = opts.onEvent;
+      return {
+        kill: async () => {},
+        writeLine: async (line) => {
+          const msg = JSON.parse(line);
+          if (!msg.method && failNextResponse) {
+            failNextResponse = false;
+            throw new Error("synthetic ACP write failure");
+          }
+          sent.push(msg);
+          if (msg.method === "session/prompt") promptId = msg.id;
+          else if (msg.method === "session/cancel") {
+            queueMicrotask(() => deliver({ id: promptId, result: { stopReason: "cancelled" } }));
+          } else if (msg.method && msg.id != null) {
+            queueMicrotask(() => deliver({ id: msg.id, result: msg.method === "session/new" ? { sessionId: "mock-thread" } : {} }));
+          }
+        },
+      };
+    },
+    toolUpdate: () => deliver({ method: "session/update", params: {
+      sessionId: "mock-thread", update: {
+        sessionUpdate: "tool_call", toolCallId: "edit", name: "write_file", kind: "edit",
+        title: "Synthetic edit", status: "in_progress",
+      },
+    } }),
+    request: (id, title) => deliver({
+      id, method: "session/request_permission", params: {
+        sessionId: "mock-thread",
+        toolCall: { kind: "edit", title },
+        options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }, { optionId: "deny", kind: "reject_once", name: "Deny" }],
+      },
+    }),
+    failNextResponse: () => { failNextResponse = true; },
+    exit: () => processEvent({ type: "exit", code: 1 }),
+    responses: () => sent.filter((msg) => !msg.method),
+  };
+}
+
+async function startPermissionMockRun(env, acp) {
+  env.mountUi();
+  await flushMicrotasks(50);
+  const input = env.container.querySelector(".columbia-input");
+  input.textContent = "Review the synthetic document";
+  input.dispatchEvent({ type: "input", bubbles: true });
+  env.container.querySelector('[data-action="send"]').dispatchEvent({ type: "click", bubbles: true });
+  await flushMicrotasks(100);
+  env.flushRaf(3);
+  assert.ok(acp.sent.some((msg) => msg.method === "session/prompt"), "ACP prompt must be sent through the composer");
+}
+
+test("E2E mock host: all parallel ACP permissions stay visible, with exact request IDs and validated choices", async () => {
+  const acp = createPermissionAcpFixture();
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: "Synthetic document.",
+    storedSessions: [{ id: "permission-session", title: "Permissions", provider: "antigravity", messages: [] }],
+    acp,
+  });
+  const cards = () => env.container.querySelectorAll(".columbia-perm-card");
+  const click = (button) => button.dispatchEvent({ type: "click", bubbles: true });
+  try {
+    await startPermissionMockRun(env, acp);
+    // Real ACP tool events populate the new timeline rendering branch.
+    acp.toolUpdate();
+    acp.request(17, "Edit first");
+    acp.request("17", "Edit second");
+    acp.request(0, "Edit third");
+    acp.request(0, "Duplicate third");
+    env.flushRaf(3);
+    assert.equal(cards().length, 3, "concurrent requests must not overwrite one another");
+    const [first, second, third] = cards();
+    assert.match(first.textContent, /Edit first/);
+    assert.match(second.textContent, /Edit second/);
+    assert.match(third.textContent, /Edit third/);
+
+    // A stale/mismatched message or undeclared option must not authorize anything.
+    const allow = second.querySelector('[data-option-id="allow"]');
+    const correctMessage = allow.dataset.messageId;
+    allow.dataset.messageId = "different-assistant";
+    click(allow);
+    allow.dataset.messageId = correctMessage;
+    allow.dataset.optionId = "unknown-choice";
+    click(allow);
+    assert.equal(acp.responses().length, 0);
+    allow.dataset.optionId = "allow";
+
+    // Answer the second card first; repeated clicks must send one response only.
+    const deny = second.querySelector('[data-option-id="deny"]');
+    click(deny);
+    click(deny);
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.deepEqual(acp.responses(), [{
+      jsonrpc: "2.0", id: "17", result: { outcome: { outcome: "selected", optionId: "deny" } },
+    }]);
+    assert.equal(cards().length, 2);
+    assert.match(cards()[0].textContent, /Edit first/);
+    assert.match(cards()[1].textContent, /Edit third/);
+
+    // A failed response stays available instead of hanging silently.
+    acp.failNextResponse();
+    click(cards()[0].querySelector('[data-option-id="allow"]'));
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.equal(cards().length, 2);
+    assert.equal(cards()[0].querySelector('[data-option-id="allow"]').disabled, false);
+    assert.match(env.notices.at(-1), /权限答复发送失败/);
+
+    click(cards()[0].querySelector('[data-option-id="allow"]'));
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.equal(cards().length, 1);
+    assert.deepEqual(acp.responses().at(-1), {
+      jsonrpc: "2.0", id: 17, result: { outcome: { outcome: "selected", optionId: "allow" } },
+    });
+    click(cards()[0].querySelector('[data-perm-action="cancel"]'));
+    await flushMicrotasks(20);
+    env.flushRaf(3);
+    assert.equal(cards().length, 0);
+    assert.deepEqual(acp.responses().at(-1), {
+      jsonrpc: "2.0", id: 0, result: { outcome: { outcome: "cancelled" } },
+    });
+
+    // Stopping cancels every still-outstanding request using its original wire ID.
+    acp.request(31, "Edit fourth");
+    acp.request("32", "Edit fifth");
+    env.flushRaf(3);
+    assert.equal(cards().length, 2);
+    click(env.container.querySelector('[data-action="stop"]'));
+    await flushMicrotasks(50);
+    env.flushRaf(3);
+    assert.equal(cards().length, 0);
+    assert.deepEqual(acp.responses().slice(-2), [31, "32"].map((id) => ({
+      jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } },
+    })));
+    assert.ok(acp.sent.some((msg) => msg.method === "session/cancel"));
+  } finally {
+    env.dispose();
+  }
+});
+
+test("E2E mock host: ACP process exit clears every pending permission without sending on a closed connection", async () => {
+  const acp = createPermissionAcpFixture();
+  const env = mountColumbiaWithMockHost({
+    docMarkdown: "Synthetic document.",
+    storedSessions: [{ id: "permission-session", title: "Permissions", provider: "antigravity", messages: [] }],
+    acp,
+  });
+  try {
+    await startPermissionMockRun(env, acp);
+    acp.request(41, "Edit first");
+    acp.request(42, "Edit second");
+    env.flushRaf(3);
+    assert.equal(env.container.querySelectorAll(".columbia-perm-card").length, 2);
+    acp.exit();
+    await flushMicrotasks(50);
+    env.flushRaf(3);
+    assert.equal(env.container.querySelectorAll(".columbia-perm-card").length, 0);
+    assert.equal(acp.responses().length, 0);
+    assert.match(env.container.querySelector(".columbia-msg-error").textContent, /ACP 已退出/);
   } finally {
     env.dispose();
   }
