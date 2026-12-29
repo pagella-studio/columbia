@@ -3056,8 +3056,13 @@ function sameQuestionList(a, b) {
       notify(method, params) {
         return sendJson({ jsonrpc: "2.0", method, params }).catch(() => {});
       },
-      respond(id, result) {
-        return sendJson({ jsonrpc: "2.0", id, result }).catch(() => {});
+      async respond(id, result) {
+        try {
+          await sendJson({ jsonrpc: "2.0", id, result });
+          return true;
+        } catch {
+          return false;
+        }
       },
       respondError(id, code, message) {
         return sendJson({ jsonrpc: "2.0", id, error: { code, message: String(message || "error") } }).catch(() => {});
@@ -4685,15 +4690,16 @@ function sameQuestionList(a, b) {
     const title = permission.toolCall?.title || permission.toolCall?.name || "请求操作权限";
     const loc = permission.toolCall?.locations?.[0]?.path || permission.toolCall?.rawInput?.Path || permission.toolCall?.rawInput?.path || "";
     const summary = loc || summarize(permission.toolCall?.rawInput || permission.toolCall?.args || "", 180);
+    const disabled = permission.responding ? " disabled" : "";
     const buttons = permission.options.map((opt) => {
       const kind = String(opt.kind || "");
       const cls = kind.includes("allow") ? " is-primary" : "";
-      return `<button type="button" class="columbia-perm-btn${cls}" data-perm-action="select" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(String(permission.id))}" data-option-id="${escapeHtml(opt.optionId)}">${escapeHtml(opt.name || opt.optionId)}</button>`;
+      return `<button type="button" class="columbia-perm-btn${cls}" data-perm-action="select" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(permission.key)}" data-option-id="${escapeHtml(opt.optionId)}"${disabled}>${escapeHtml(opt.name || opt.optionId)}</button>`;
     }).join("");
     return `<div class="columbia-perm-card" role="region" aria-label="权限确认">
       <div class="columbia-perm-head"><strong>需要确认：${escapeHtml(title)}</strong></div>
       ${summary ? `<div class="columbia-perm-summary">${escapeHtml(summary)}</div>` : ""}
-      <div class="columbia-perm-actions">${buttons}<button type="button" class="columbia-perm-btn" data-perm-action="cancel" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(String(permission.id))}">取消</button></div>
+      <div class="columbia-perm-actions">${buttons}<button type="button" class="columbia-perm-btn" data-perm-action="cancel" data-message-id="${escapeHtml(messageId)}" data-perm-id="${escapeHtml(permission.key)}"${disabled}>取消</button></div>
     </div>`;
   }
 
@@ -4724,7 +4730,7 @@ function sameQuestionList(a, b) {
         if (permBtn.dataset.permAction === "cancel") {
           app.respondPermission && app.respondPermission(msgId, permId, "");
         } else {
-          app.respondPermission && app.respondPermission(msgId, permId, permBtn.dataset.optionId || "");
+          app.respondPermission && app.respondPermission(msgId, permId, permBtn.dataset.optionId);
         }
         return;
       }
@@ -5078,7 +5084,6 @@ function sameQuestionList(a, b) {
         ...session,
         messages: session.messages.map((message) => {
           const copy = { ...message };
-          delete copy.pendingPermission;
           delete copy.thoughtStartedAt;
           delete copy.workflowStartedAt;
           return copy;
@@ -6566,8 +6571,10 @@ function sameQuestionList(a, b) {
               message.status === "running" || streaming
             )
           : "";
-        const permissionHtml = message.status === "running" && message.pendingPermission
-          ? renderPermissionCardHtml(message.id, message.pendingPermission)
+        const permissionHtml = message.status === "running"
+          ? Array.from(runtimes.get(session.id)?.pendingPermissions?.values() || [])
+            .filter((permission) => permission.assistant === message)
+            .map((permission) => renderPermissionCardHtml(message.id, permission)).join("")
           : "";
         const actions = message.status === "error" && message === session.messages.at(-1)
           ? `<div class="columbia-msg-actions"><button type="button" class="columbia-msg-action" data-message-action="retry" data-message-id="${escapeHtml(message.id)}">重试</button></div>`
@@ -6590,7 +6597,7 @@ function sameQuestionList(a, b) {
           !streaming &&
           hasAnswer &&
           !hasNativeQuestions &&
-          !message.pendingPermission &&
+          !permissionHtml &&
           parsedQuestions.questions.length === 0;
         const followWorkingHtml = showFollowWorking
           ? thinkingMarkup(activeWorkingLabel, "columbia-thinking-follow")
@@ -6737,7 +6744,6 @@ function sameQuestionList(a, b) {
         assistant.workflowDurationMs = Math.max(100, Date.now() - assistant.workflowStartedAt);
       }
       if (result && result.finalText !== undefined) assistant.content = result.finalText;
-      delete assistant.pendingPermission;
       assistant.status = result && result.status ? result.status : "done";
       assistant.error = result && result.error ? result.error : "";
       if (result && result.usage) assistant.usage = result.usage;
@@ -6765,15 +6771,14 @@ function sameQuestionList(a, b) {
 
     function cancelPendingPermissions(runtime) {
       if (!runtime || !runtime.pendingPermissions) return;
-      for (const [id, entry] of runtime.pendingPermissions.entries()) {
-        if (runtime.client && !runtime.client.isClosed()) {
-          void runtime.client.respond(id, { outcome: { outcome: "cancelled" } });
-        }
-        if (entry.assistant && entry.assistant.pendingPermission && entry.assistant.pendingPermission.id === id) {
-          delete entry.assistant.pendingPermission;
+      for (const entry of runtime.pendingPermissions.values()) {
+        if (!entry.responding && runtime.client && !runtime.client.isClosed()) {
+          // Preserve the original JSON-RPC ID (including its type).
+          void runtime.client.respond(entry.id, { outcome: { outcome: "cancelled" } });
         }
       }
       runtime.pendingPermissions.clear();
+      queueRender();
     }
 
     function disposeRuntime(runtime) {
@@ -6942,7 +6947,7 @@ function sameQuestionList(a, b) {
       if (msg.method === "session/request_permission") {
         const turn = runtime.turn;
         const options = Array.isArray(msg.params?.options) ? msg.params.options : [];
-        if (!turn || turn.run.finished || !options.length) {
+        if (!turn || turn.run.finished || runtime.cancelTimer || !options.length) {
           void runtime.client.respond(msg.id, { outcome: { outcome: "cancelled" } });
           return;
         }
@@ -6962,14 +6967,18 @@ function sameQuestionList(a, b) {
           void runtime.client.respond(msg.id, { outcome: autoRejectOutcome });
           return;
         }
+        // All outstanding requests remain visible until answered. The UI key
+        // is unique to this request, even if a later runtime reuses its RPC ID.
+        if (Array.from(runtime.pendingPermissions.values()).some((entry) => entry.id === msg.id)) return;
         const perm = {
+          key: uid("permission"),
           id: msg.id,
           toolCall,
           options,
           assistant: turn.run.assistant,
+          responding: false,
         };
-        runtime.pendingPermissions.set(String(msg.id), perm);
-        turn.run.assistant.pendingPermission = perm;
+        runtime.pendingPermissions.set(perm.key, perm);
         queueRender();
         return;
       }
@@ -8830,21 +8839,29 @@ function sameQuestionList(a, b) {
       if (Array.isArray(message.questions) && message.questions.length > 0) return message.questions;
       return extractColumbiaQuestions(message.content).questions;
     };
-    const respondPermission = (messageId, permId, optionId) => {
+    const respondPermission = async (messageId, permId, optionId) => {
       const session = activeSession();
       const runtime = session ? runtimes.get(session.id) : null;
-      if (!runtime || !runtime.pendingPermissions || !runtime.client) return;
+      if (!runtime || !runtime.alive || !runtime.client || runtime.client.isClosed() || runtime.turn?.run.finished) return;
       const key = String(permId || "");
       const entry = runtime.pendingPermissions.get(key);
-      if (!entry) return;
-      runtime.pendingPermissions.delete(key);
-      if (entry.assistant && entry.assistant.pendingPermission && String(entry.assistant.pendingPermission.id) === key) {
-        delete entry.assistant.pendingPermission;
-      }
-      if (optionId) {
-        void runtime.client.respond(entry.id, { outcome: { outcome: "selected", optionId } });
+      if (!entry || entry.responding || entry.assistant.id !== messageId ||
+          runtime.turn?.run.assistant !== entry.assistant) return;
+      if (optionId !== "" && (typeof optionId !== "string" || !entry.options.some((option) => option.optionId === optionId))) return;
+      entry.responding = true;
+      queueRender();
+      const outcome = optionId === ""
+        ? { outcome: "cancelled" }
+        : { outcome: "selected", optionId };
+      const sent = await runtime.client.respond(entry.id, { outcome });
+      // Cancellation, process exit or a new turn may have cleared this entry
+      // while the response was being written.
+      if (runtime.pendingPermissions.get(key) !== entry) return;
+      if (sent) {
+        runtime.pendingPermissions.delete(key);
       } else {
-        void runtime.client.respond(entry.id, { outcome: { outcome: "cancelled" } });
+        entry.responding = false;
+        api.notify("权限答复发送失败，请重试或停止任务");
       }
       queueRender();
     };
