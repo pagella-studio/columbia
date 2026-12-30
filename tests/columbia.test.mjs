@@ -8,7 +8,7 @@ const target = {};
 new Function("exports", src.replace("exports.activate = ", [
   "exports.test = { normalizeSettings, scopeOf, readSnapshot, sealCheckpoint, planRewind, chooseRewind,",
   "trackFile, trackTool, codexArgs, isMissingCodexThread, agyRuntimeArgs, agyAcpArgs, dshAcpArgs, flattenAcpSelectOptions, resolveAcpModelSelection, normalizeAcpCommands, extractAcpQuestions, stripAcpQuestionEcho, createAcpClient, deepseekArgs, buildChatPrompt, buildChatContextAttachment,",
-  "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn,",
+  "normalizeUsage, formatUsage, formatUsageCount, contextRingColor, normalizeContextUsage, deriveContextUsageFromTurn, summarizeSessionUsage,",
   "buildChatPromptWithMeta, hashTextFingerprint, RULES_UNCHANGED_NOTE, renderMarkdown, parseMarkdownLinkTarget,",
   "normalizeChatContexts, buildHistoryReplay, buildLineDiffOps, runOneShotTask, normalizeSessions, probeProvider, skillMentions, extractColumbiaQuestions, renderQuestionCardsHtml, extractColumbiaApplyRequests, findTextRangeInDoc, expandSpanToFullLines, extractLineHints, splitMarkdownBlocksForMatch, autoLocateExampleTarget, computeCombinedEditSpan, resolveExampleApplyTarget, toolEventsHtml, addOrUpdateTool, appendWorkflowThought, normalizeWorkflowSteps, normalizeWorkflowPlan, groupWorkflowSteps, renderWorkflowHtml, formatWorkflowDuration, getOwnerDoc, getOwnerWin, openFloatingDropdown, closeFloatingDropdown, insertPlainTextInto, appendTimelineThought, appendTimelineWaitingThought, appendTimelineTool, appendTimelineText, appendTimelineQuestion, sealTimelineOpenBlocks, normalizeTimelineBlocks, groupTimelineBlocks, renderTimelineBlocksHtml, findAutoApproveAcpPermissionOption, findAutoRejectAcpPermissionOutcome };",
   "exports.activate = ",
@@ -609,6 +609,62 @@ test("normalizeUsage and formatUsage show cached read breakdown", () => {
   assert.equal(plugin.formatUsage(uncached), "输入 19k · 输出 80 · 总计 19.1k");
 
   assert.equal(plugin.formatUsage(plugin.normalizeUsage({ totalTokens: 420 })), "总计 420 tokens");
+
+  // Codex / OpenAI / DeepSeek inclusive cache fields & reasoning_output_tokens.
+  const codexUsage = plugin.normalizeUsage({
+    input_tokens: 24763,
+    cached_input_tokens: 24448,
+    cache_write_input_tokens: 120,
+    output_tokens: 122,
+    reasoning_output_tokens: 45,
+  });
+  assert.equal(codexUsage.cachedRead, 24448);
+  assert.equal(codexUsage.cachedReadInclusive, true);
+  assert.equal(codexUsage.cachedWrite, 120);
+  assert.equal(codexUsage.thought, 45);
+  assert.equal(plugin.formatUsage(codexUsage), "新增 315 · 缓存 24.4k · 写入 120 · 思考 45 · 输出 122");
+  assert.equal(plugin.deriveContextUsageFromTurn(codexUsage, { size: 200000 }).used, 24763);
+
+  const openaiNested = plugin.normalizeUsage({
+    prompt_tokens: 20000,
+    completion_tokens: 100,
+    total_tokens: 20100,
+    prompt_tokens_details: { cached_tokens: 18000 },
+    completion_tokens_details: { reasoning_tokens: 30 },
+  });
+  assert.equal(openaiNested.cachedReadInclusive, true);
+  assert.equal(openaiNested.thought, 30);
+  assert.equal(plugin.deriveContextUsageFromTurn(openaiNested, null).used, 20000);
+
+  const deepseekNative = plugin.normalizeUsage({
+    prompt_tokens: 12000,
+    prompt_cache_hit_tokens: 9500,
+    completion_tokens: 200,
+    total_tokens: 12200,
+  });
+  assert.equal(deepseekNative.cachedReadInclusive, true);
+  assert.equal(plugin.deriveContextUsageFromTurn(deepseekNative, null).used, 12000);
+
+  const agyTurn = plugin.normalizeUsage({
+    inputTokens: 2173,
+    outputTokens: 41,
+    cachedReadTokens: 22636,
+    cachedWriteTokens: 0,
+    thoughtTokens: 38,
+    totalTokens: 24850,
+  });
+  assert.equal(agyTurn.cachedReadInclusive, undefined);
+  assert.equal(plugin.deriveContextUsageFromTurn(agyTurn, { size: 1048576 }).used, 24809);
+
+  // Cumulative session usage across mixed exclusive & inclusive turns.
+  const summary = plugin.summarizeSessionUsage([
+    { role: "user", content: "hi" },
+    { role: "assistant", usage: agyTurn },
+    { role: "assistant", usage: codexUsage },
+    { role: "assistant", usage: openaiNested },
+  ]);
+  assert.deepEqual(summary, { total: 24850 + (24763 + 122) + 20100, cachedRead: 22636 + 24448 + 18000, turns: 3 });
+  assert.equal(plugin.summarizeSessionUsage([{ role: "assistant", content: "no usage" }]), null);
 });
 
 test("stripAcpQuestionEcho handles multi-select suffix and partial streaming options", () => {

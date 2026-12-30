@@ -795,10 +795,18 @@
 
   function deriveContextUsageFromTurn(usage, existingContextUsage) {
     if (!usage || typeof usage !== "object") return existingContextUsage || null;
-    const promptTokens = (Number.isFinite(usage.input) ? usage.input : 0) + (Number.isFinite(usage.cachedRead) ? usage.cachedRead : 0);
-    const fallbackUsed = promptTokens > 0
-      ? promptTokens
-      : (Number.isFinite(usage.total) && usage.total > 0 ? usage.total : 0);
+    const input = Number.isFinite(usage.input) ? usage.input : 0;
+    const output = Number.isFinite(usage.output) ? usage.output : 0;
+    const cachedRead = Number.isFinite(usage.cachedRead) ? usage.cachedRead : 0;
+    const cachedWrite = Number.isFinite(usage.cachedWrite) ? usage.cachedWrite : 0;
+    const total = Number.isFinite(usage.total) && usage.total > 0 ? usage.total : 0;
+    const cachedInclusive = Boolean(usage.cachedReadInclusive)
+      || (cachedRead > 0 && total > 0 && input + cachedRead + output > total);
+    let promptTokens = cachedInclusive ? input : input + cachedRead;
+    if (cachedWrite > 0 && !cachedInclusive && (total <= 0 || promptTokens + output + cachedWrite <= total)) {
+      promptTokens += cachedWrite;
+    }
+    const fallbackUsed = promptTokens > 0 ? promptTokens : total;
     if (fallbackUsed <= 0) return existingContextUsage || null;
     const size = Number.isFinite(existingContextUsage?.size) && existingContextUsage.size > 0
       ? existingContextUsage.size
@@ -816,15 +824,59 @@
     const input = usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens;
     const output = usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens;
     const total = usage.total_tokens ?? usage.totalTokens;
-    const cachedRead = usage.cachedReadTokens ?? usage.cached_read_tokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens;
-    const thought = usage.thoughtTokens ?? usage.thought_tokens ?? usage.reasoning_tokens;
+    const exclusiveCachedRead = usage.cachedReadTokens ?? usage.cached_read_tokens ?? usage.cache_read_input_tokens;
+    const inclusiveCachedRead = usage.cached_input_tokens
+      ?? usage.prompt_tokens_details?.cached_tokens
+      ?? usage.input_tokens_details?.cached_tokens
+      ?? usage.prompt_cache_hit_tokens;
+    const legacyCachedRead = usage.cached_tokens;
+    const cachedRead = exclusiveCachedRead ?? inclusiveCachedRead ?? legacyCachedRead;
+    const cachedReadInclusive = exclusiveCachedRead == null && inclusiveCachedRead != null;
+    const cachedWrite = usage.cachedWriteTokens ?? usage.cached_write_tokens ?? usage.cache_write_input_tokens ?? usage.cache_creation_input_tokens;
+    const thought = usage.thoughtTokens
+      ?? usage.thought_tokens
+      ?? usage.reasoning_tokens
+      ?? usage.reasoning_output_tokens
+      ?? usage.completion_tokens_details?.reasoning_tokens;
     const result = {};
     if (Number.isFinite(input)) result.input = input;
     if (Number.isFinite(output)) result.output = output;
     if (Number.isFinite(total)) result.total = total;
     if (Number.isFinite(cachedRead)) result.cachedRead = cachedRead;
+    if (cachedReadInclusive && Number.isFinite(cachedRead)) result.cachedReadInclusive = true;
+    if (Number.isFinite(cachedWrite)) result.cachedWrite = cachedWrite;
     if (Number.isFinite(thought)) result.thought = thought;
     return Object.keys(result).length ? result : null;
+  }
+
+  function summarizeSessionUsage(messages) {
+    if (!Array.isArray(messages) || !messages.length) return null;
+    let total = 0;
+    let cachedRead = 0;
+    let turns = 0;
+    for (const msg of messages) {
+      if (!msg || msg.role !== "assistant" || !msg.usage) continue;
+      const u = msg.usage;
+      const input = Number.isFinite(u.input) ? u.input : 0;
+      const output = Number.isFinite(u.output) ? u.output : 0;
+      const cRead = Number.isFinite(u.cachedRead) ? u.cachedRead : 0;
+      const cWrite = Number.isFinite(u.cachedWrite) ? u.cachedWrite : 0;
+      const cachedInclusive = Boolean(u.cachedReadInclusive)
+        || (cRead > 0 && Number.isFinite(u.total) && u.total > 0 && input + cRead + output > u.total);
+      const turnTotal = Number.isFinite(u.total) && u.total > 0
+        ? u.total
+        : input + (cachedInclusive ? 0 : cRead + cWrite) + output;
+      if (turnTotal <= 0) continue;
+      total += turnTotal;
+      cachedRead += cRead;
+      turns++;
+    }
+    if (total <= 0) return null;
+    return {
+      total: Math.round(total),
+      cachedRead: Math.round(cachedRead),
+      turns,
+    };
   }
 
   function contextRingColor(ratio) {
@@ -859,13 +911,18 @@
     if (!usage) return "";
     const parts = [];
     if (usage.cachedRead > 0) {
-      if (usage.input != null) parts.push(`新增 ${formatUsageCount(usage.input)}`);
+      if (usage.input != null) {
+        const freshInput = usage.cachedReadInclusive ? Math.max(0, usage.input - usage.cachedRead) : usage.input;
+        parts.push(`新增 ${formatUsageCount(freshInput)}`);
+      }
       parts.push(`缓存 ${formatUsageCount(usage.cachedRead)}`);
+      if (usage.cachedWrite > 0) parts.push(`写入 ${formatUsageCount(usage.cachedWrite)}`);
       if (usage.thought > 0) parts.push(`思考 ${formatUsageCount(usage.thought)}`);
       if (usage.output != null) parts.push(`输出 ${formatUsageCount(usage.output)}`);
       if (usage.total != null) parts.push(`总计 ${formatUsageCount(usage.total)}`);
     } else if (usage.input != null || usage.output != null) {
       if (usage.input != null) parts.push(`输入 ${formatUsageCount(usage.input)}`);
+      if (usage.cachedWrite > 0) parts.push(`写入 ${formatUsageCount(usage.cachedWrite)}`);
       if (usage.thought > 0) parts.push(`思考 ${formatUsageCount(usage.thought)}`);
       if (usage.output != null) parts.push(`输出 ${formatUsageCount(usage.output)}`);
       if (usage.total != null) parts.push(`总计 ${formatUsageCount(usage.total)}`);
@@ -6527,8 +6584,12 @@ function sameQuestionList(a, b) {
       }
       const hasSize = Number.isFinite(ctxUsage.size) && ctxUsage.size > 0;
       const ratio = hasSize ? Math.min(1, ctxUsage.used / ctxUsage.size) : null;
-      const pct = ratio !== null ? Math.round(ratio * 100) : null;
-      const pctLabel = ratio !== null ? (pct === 0 && ctxUsage.used > 0 ? "<1%" : `${pct}%`) : null;
+      const rawPct = ratio !== null ? ratio * 100 : null;
+      const pct = rawPct !== null ? Math.round(rawPct) : null;
+      const pctLabel = rawPct !== null ? (pct === 0 && ctxUsage.used > 0 ? "<1%" : `${pct}%`) : null;
+      const detailPctLabel = rawPct !== null
+        ? (rawPct > 0 && rawPct < 0.1 ? "<0.1%" : (rawPct < 10 ? `${rawPct.toFixed(1).replace(/\.0$/, "")}%` : `${Math.round(rawPct)}%`))
+        : null;
       const isWarn = !ctxUsage.estimated && (ratio !== null ? ratio >= 0.75 : ctxUsage.used >= 150000);
       const isHigh = !ctxUsage.estimated && (ratio !== null ? ratio >= 0.9 : ctxUsage.used >= 200000);
       contextUsageBtn.hidden = false;
@@ -6544,10 +6605,17 @@ function sameQuestionList(a, b) {
         ? `<svg class="columbia-ctx-ring" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5"/><circle class="columbia-ctx-arc" cx="6" cy="6" r="${r}" fill="none" ${ringStroke} stroke-width="1.5" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" stroke-linecap="round" transform="rotate(-90 6 6)"/></svg>`
         : `<span class="columbia-ctx-dot" aria-hidden="true"></span>`;
       contextUsageBtn.innerHTML = `${ringHtml}<span class="columbia-ctx-label">${escapeHtml(labelText)}</span>`;
-      const prefix = ctxUsage.estimated ? "累计约 " : "";
-      const detail = hasSize
-        ? `上下文 ${prefix}${formatUsageCount(ctxUsage.used)} / ${formatUsageCount(ctxUsage.size)} (${pctLabel})`
-        : `上下文 ${prefix}${formatUsageCount(ctxUsage.used)} tokens`;
+      const prefix = ctxUsage.estimated ? "约 " : "";
+      const activeLine = hasSize
+        ? `当前上下文 ${prefix}${formatUsageCount(ctxUsage.used)} / ${formatUsageCount(ctxUsage.size)} (${detailPctLabel})`
+        : `当前上下文 ${prefix}${formatUsageCount(ctxUsage.used)} tokens`;
+      const cumulative = summarizeSessionUsage(session?.messages);
+      const cumulativeLine = cumulative
+        ? (cumulative.cachedRead > 0
+          ? `本会话累计 ${formatUsageCount(cumulative.total)} tokens（含缓存 ${formatUsageCount(cumulative.cachedRead)}）`
+          : `本会话累计 ${formatUsageCount(cumulative.total)} tokens`)
+        : "";
+      const detail = cumulativeLine ? `${activeLine}\n${cumulativeLine}` : activeLine;
       setElementTitle(contextUsageBtn, detail);
       contextUsageBtn.setAttribute("aria-label", detail);
     }
@@ -6969,9 +7037,18 @@ function sameQuestionList(a, b) {
       }
       if (update.sessionUpdate === "usage_update") {
         const turnUsage = normalizeUsage(update._meta?.antigravity?.turnUsage)
-          || (Number.isFinite(update.used) ? { total: update.used } : null);
+          || (Number.isFinite(update.used) && update.used > 0 ? { total: update.used } : null);
         if (turnUsage) turn.usage = turnUsage;
         if (Number.isFinite(update.used) && update.used >= 0) {
+          const prev = runtime.session.contextUsage;
+          // Ignore transient `used: 0` updates emitted at turn start when the session already has usage.
+          if (update.used === 0 && prev && prev.used > 0) {
+            if (Number.isFinite(update.size) && update.size > 0 && prev.size !== Math.round(update.size)) {
+              runtime.session.contextUsage = normalizeContextUsage({ ...prev, size: update.size });
+              renderContextUsage();
+            }
+            return;
+          }
           const ctxUsage = normalizeContextUsage({
             used: update.used,
             size: update.size,
