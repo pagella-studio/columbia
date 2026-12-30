@@ -603,7 +603,7 @@ test("normalizeUsage and formatUsage show cached read breakdown", () => {
     thoughtTokens: 202,
     totalTokens: 19894,
   });
-  assert.equal(plugin.formatUsage(cached), "新增 2.5k · 缓存 16.8k · 思考 202 · 输出 595 · 总计 19.9k");
+  assert.equal(plugin.formatUsage(cached), "新增 2.5k · 缓存 16.8k (87%) · 思考 202 · 输出 595 · 总计 19.9k");
 
   const uncached = plugin.normalizeUsage({ inputTokens: 19009, outputTokens: 80, totalTokens: 19089 });
   assert.equal(plugin.formatUsage(uncached), "输入 19k · 输出 80 · 总计 19.1k");
@@ -622,7 +622,7 @@ test("normalizeUsage and formatUsage show cached read breakdown", () => {
   assert.equal(codexUsage.cachedReadInclusive, true);
   assert.equal(codexUsage.cachedWrite, 120);
   assert.equal(codexUsage.thought, 45);
-  assert.equal(plugin.formatUsage(codexUsage), "新增 315 · 缓存 24.4k · 写入 120 · 思考 45 · 输出 122");
+  assert.equal(plugin.formatUsage(codexUsage), "新增 315 · 缓存 24.4k (99%) · 写入 120 · 思考 45 · 输出 122");
   assert.equal(plugin.deriveContextUsageFromTurn(codexUsage, { size: 200000 }).used, 24763);
 
   const openaiNested = plugin.normalizeUsage({
@@ -663,7 +663,7 @@ test("normalizeUsage and formatUsage show cached read breakdown", () => {
     { role: "assistant", usage: codexUsage },
     { role: "assistant", usage: openaiNested },
   ]);
-  assert.deepEqual(summary, { total: 24850 + (24763 + 122) + 20100, cachedRead: 22636 + 24448 + 18000, turns: 3 });
+  assert.deepEqual(summary, { total: 24850 + (24763 + 122) + 20100, cachedRead: 22636 + 24448 + 18000, turns: 3, hitRate: 94 });
   assert.equal(plugin.summarizeSessionUsage([{ role: "assistant", content: "no usage" }]), null);
 });
 

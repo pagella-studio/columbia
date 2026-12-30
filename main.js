@@ -852,6 +852,7 @@
   function summarizeSessionUsage(messages) {
     if (!Array.isArray(messages) || !messages.length) return null;
     let total = 0;
+    let promptTotal = 0;
     let cachedRead = 0;
     let turns = 0;
     for (const msg of messages) {
@@ -863,19 +864,25 @@
       const cWrite = Number.isFinite(u.cachedWrite) ? u.cachedWrite : 0;
       const cachedInclusive = Boolean(u.cachedReadInclusive)
         || (cRead > 0 && Number.isFinite(u.total) && u.total > 0 && input + cRead + output > u.total);
+      const turnPrompt = input + (cachedInclusive ? 0 : cRead + cWrite);
       const turnTotal = Number.isFinite(u.total) && u.total > 0
         ? u.total
-        : input + (cachedInclusive ? 0 : cRead + cWrite) + output;
+        : turnPrompt + output;
       if (turnTotal <= 0) continue;
       total += turnTotal;
+      promptTotal += turnPrompt;
       cachedRead += cRead;
       turns++;
     }
     if (total <= 0) return null;
+    const hitRate = cachedRead > 0 && promptTotal > 0
+      ? Math.min(100, Math.round((cachedRead / promptTotal) * 100))
+      : null;
     return {
       total: Math.round(total),
       cachedRead: Math.round(cachedRead),
       turns,
+      ...(hitRate !== null ? { hitRate } : {}),
     };
   }
 
@@ -915,7 +922,15 @@
         const freshInput = usage.cachedReadInclusive ? Math.max(0, usage.input - usage.cachedRead) : usage.input;
         parts.push(`新增 ${formatUsageCount(freshInput)}`);
       }
-      parts.push(`缓存 ${formatUsageCount(usage.cachedRead)}`);
+      const totalPrompt = usage.input != null
+        ? (usage.cachedReadInclusive ? usage.input : usage.input + usage.cachedRead)
+        : 0;
+      const hitRate = totalPrompt > 0 ? Math.min(100, Math.round((usage.cachedRead / totalPrompt) * 100)) : null;
+      parts.push(
+        hitRate !== null
+          ? `缓存 ${formatUsageCount(usage.cachedRead)} (${hitRate}%)`
+          : `缓存 ${formatUsageCount(usage.cachedRead)}`
+      );
       if (usage.cachedWrite > 0) parts.push(`写入 ${formatUsageCount(usage.cachedWrite)}`);
       if (usage.thought > 0) parts.push(`思考 ${formatUsageCount(usage.thought)}`);
       if (usage.output != null) parts.push(`输出 ${formatUsageCount(usage.output)}`);
@@ -6690,46 +6705,51 @@ function sameQuestionList(a, b) {
       if (disposed || !contextUsageBtn) return;
       const session = activeSession();
       const ctxUsage = session ? normalizeContextUsage(session.contextUsage) : null;
-      if (!ctxUsage || ctxUsage.used <= 0) {
+      const cumulative = summarizeSessionUsage(session?.messages);
+      if ((!ctxUsage || ctxUsage.used <= 0) && !cumulative) {
         contextUsageBtn.hidden = true;
         setElementTitle(contextUsageBtn, "");
         contextUsageBtn.classList.remove("is-warn", "is-high");
         return;
       }
-      const hasSize = Number.isFinite(ctxUsage.size) && ctxUsage.size > 0;
+      const hasWindow = Boolean(ctxUsage && ctxUsage.used > 0);
+      const hasSize = Boolean(hasWindow && Number.isFinite(ctxUsage.size) && ctxUsage.size > 0);
       const ratio = hasSize ? Math.min(1, ctxUsage.used / ctxUsage.size) : null;
       const rawPct = ratio !== null ? ratio * 100 : null;
-      const pct = rawPct !== null ? Math.round(rawPct) : null;
-      const pctLabel = rawPct !== null ? (pct === 0 && ctxUsage.used > 0 ? "<1%" : `${pct}%`) : null;
       const detailPctLabel = rawPct !== null
         ? (rawPct > 0 && rawPct < 0.1 ? "<0.1%" : (rawPct < 10 ? `${rawPct.toFixed(1).replace(/\.0$/, "")}%` : `${Math.round(rawPct)}%`))
         : null;
-      const isWarn = !ctxUsage.estimated && (ratio !== null ? ratio >= 0.75 : ctxUsage.used >= 150000);
-      const isHigh = !ctxUsage.estimated && (ratio !== null ? ratio >= 0.9 : ctxUsage.used >= 200000);
+      const isWarn = Boolean(hasWindow && !ctxUsage.estimated && (ratio !== null ? ratio >= 0.75 : ctxUsage.used >= 150000));
+      const isHigh = Boolean(hasWindow && !ctxUsage.estimated && (ratio !== null ? ratio >= 0.9 : ctxUsage.used >= 200000));
       contextUsageBtn.hidden = false;
       contextUsageBtn.classList.toggle("is-warn", isWarn);
       contextUsageBtn.classList.toggle("is-high", isHigh);
-      const labelText = pctLabel !== null ? pctLabel : formatUsageCount(ctxUsage.used);
+      const labelText = cumulative ? formatUsageCount(cumulative.total) : formatUsageCount(ctxUsage.used);
       const r = 4.6;
       const circ = 2 * Math.PI * r;
       const dashOffset = ratio !== null ? circ * (1 - ratio) : 0;
-      const ringColor = !ctxUsage.estimated && ratio !== null ? contextRingColor(ratio) : "";
+      const ringColor = hasWindow && !ctxUsage.estimated && ratio !== null ? contextRingColor(ratio) : "";
       const ringStroke = ringColor ? `stroke="${ringColor}"` : `stroke="currentColor"`;
       const ringHtml = ratio !== null
         ? `<svg class="columbia-ctx-ring" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5"/><circle class="columbia-ctx-arc" cx="6" cy="6" r="${r}" fill="none" ${ringStroke} stroke-width="1.5" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" stroke-linecap="round" transform="rotate(-90 6 6)"/></svg>`
         : `<span class="columbia-ctx-dot" aria-hidden="true"></span>`;
       contextUsageBtn.innerHTML = `${ringHtml}<span class="columbia-ctx-label">${escapeHtml(labelText)}</span>`;
-      const prefix = ctxUsage.estimated ? "约 " : "";
-      const activeLine = hasSize
-        ? `当前上下文 ${prefix}${formatUsageCount(ctxUsage.used)} / ${formatUsageCount(ctxUsage.size)} (${detailPctLabel})`
-        : `当前上下文 ${prefix}${formatUsageCount(ctxUsage.used)} tokens`;
-      const cumulative = summarizeSessionUsage(session?.messages);
-      const cumulativeLine = cumulative
-        ? (cumulative.cachedRead > 0
-          ? `本会话累计 ${formatUsageCount(cumulative.total)} tokens（含缓存 ${formatUsageCount(cumulative.cachedRead)}）`
-          : `本会话累计 ${formatUsageCount(cumulative.total)} tokens`)
-        : "";
-      const detail = cumulativeLine ? `${activeLine}\n${cumulativeLine}` : activeLine;
+      const lines = [];
+      if (cumulative) {
+        if (cumulative.cachedRead > 0) {
+          const hitText = cumulative.hitRate != null ? `，命中率 ${cumulative.hitRate}%` : "";
+          lines.push(`本会话累计 ${formatUsageCount(cumulative.total)} tokens（含缓存 ${formatUsageCount(cumulative.cachedRead)}${hitText}）`);
+        } else {
+          lines.push(`本会话累计 ${formatUsageCount(cumulative.total)} tokens`);
+        }
+      }
+      if (hasWindow) {
+        const prefix = ctxUsage.estimated ? "约 " : "";
+        lines.push(hasSize
+          ? `当前窗口 ${prefix}${formatUsageCount(ctxUsage.used)} / ${formatUsageCount(ctxUsage.size)} (${detailPctLabel})`
+          : `当前窗口 ${prefix}${formatUsageCount(ctxUsage.used)} tokens`);
+      }
+      const detail = lines.join("\n");
       setElementTitle(contextUsageBtn, detail);
       contextUsageBtn.setAttribute("aria-label", detail);
     }
@@ -7150,7 +7170,10 @@ function sameQuestionList(a, b) {
         return;
       }
       if (update.sessionUpdate === "usage_update") {
-        const turnUsage = normalizeUsage(update._meta?.antigravity?.turnUsage)
+        const rawTurnUsage = update._meta?.antigravity?.turnUsage
+          || update._meta?.usage
+          || update.usage;
+        const turnUsage = normalizeUsage(rawTurnUsage)
           || (Number.isFinite(update.used) && update.used > 0 ? { total: update.used } : null);
         if (turnUsage) turn.usage = turnUsage;
         if (Number.isFinite(update.used) && update.used >= 0) {
@@ -7469,7 +7492,7 @@ function sameQuestionList(a, b) {
             status: canceled ? "canceled" : "done",
             finalText: run.assistant.content || "",
             error: canceled ? "已停止" : "",
-            usage: normalizeUsage(result?.usage || turn.usage),
+            usage: normalizeUsage(result?.usage || result?._meta?.usage) || turn.usage || null,
           });
         } catch (error) {
           const rt = runtimes.get(session.id);
