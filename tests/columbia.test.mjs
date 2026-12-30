@@ -1207,13 +1207,32 @@ test("chronological timelineBlocks interleave thought, text, tools, question, an
   assert.equal(grouped.at(-1).type, "tool_group");
   assert.equal(grouped.at(-1).items.length, 2);
 
-  // While the turn is running, prior thought blocks and tool groups stay expanded by default.
+  // While the turn is running, a live waiting/streaming thought block stays open,
+  // while completed/sealed thought blocks auto-collapse immediately.
+  plugin.appendTimelineWaitingThought(assistant, t0 + 3500);
   const runningHtml = plugin.renderTimelineBlocksHtml(assistant, {
     renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
     renderTextMarkdown: (raw) => `<p>${raw}</p>`,
   });
-  assert.match(runningHtml, /<details class="columbia-tl-thought" data-tl-node="thought:[^"]+" open>/);
+  const sealedThoughtMatches = [...runningHtml.matchAll(/<details class="columbia-tl-thought" data-tl-node="thought:[^"]+"([^>]*)>/g)];
+  assert.equal(sealedThoughtMatches.length, 2);
+  for (const m of sealedThoughtMatches) {
+    assert.doesNotMatch(m[1], /\bopen\b/);
+  }
+  assert.match(runningHtml, /<details class="columbia-tl-thought is-streaming" data-tl-node="thought:[^"]+" open>/);
   assert.match(runningHtml, /<details class="columbia-tl-tool-group" data-tl-node="tlgroup:[^"]+" open>/);
+
+  // Explicit user choice to open a finished thought block is preserved while running.
+  const firstThoughtId = assistant.timelineBlocks.find((b) => b.type === "thought").id;
+  const userOpenedHtml = plugin.renderTimelineBlocksHtml(assistant, {
+    tlChoices: new Map([[`thought:${firstThoughtId}`, "open"]]),
+    renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
+    renderTextMarkdown: (raw) => `<p>${raw}</p>`,
+  });
+  assert.match(
+    userOpenedHtml,
+    new RegExp(`<details class="columbia-tl-thought" data-tl-node="thought:${firstThoughtId}" data-tl-choice="open" open>`)
+  );
 
   plugin.appendTimelineText(assistant, "最终结论。", "delta", t0 + 3600);
   plugin.sealTimelineOpenBlocks(assistant, t0 + 4000, { removeEmptyWaiting: true });

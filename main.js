@@ -255,6 +255,25 @@
     return getOwnerDoc(el).defaultView || window;
   }
 
+  // Update tooltip text without re-adding native `title` while the host tooltip
+  // controller has suppressed it into `data-md-tooltip` during hover.
+  function setElementTitle(el, text) {
+    if (!el) return;
+    const value = String(text ?? "");
+    const hasMdTooltip = Boolean(el.dataset && el.dataset.mdTooltip !== undefined);
+    if (!value) {
+      el.removeAttribute("title");
+      if (hasMdTooltip) delete el.dataset.mdTooltip;
+      return;
+    }
+    if (hasMdTooltip) {
+      el.dataset.mdTooltip = value;
+      el.removeAttribute("title");
+    } else {
+      el.title = value;
+    }
+  }
+
   function openFloatingDropdown({ trigger, options, value, onSelect, onDelete, deleteTitle = "删除", align = "start", prefer = "up", matchTriggerWidth = false }) {
     if (!trigger || !Array.isArray(options) || options.length === 0) return;
     if (activeDropdown && activeDropdown.trigger === trigger) {
@@ -2446,7 +2465,7 @@ function sameQuestionList(a, b) {
           ? `<div class="columbia-tl-waiting"><span></span><span></span><span></span><em>正在等待回复…</em></div>`
           : (renderThoughtMd ? renderThoughtMd(rawText, isLive) : escapeHtml(rawText).replace(/\n/g, "<br>"));
         const nodeKey = `thought:${node.id}`;
-        const openAttrs = timelineOpenAttrs(nodeKey, tlChoices, running);
+        const openAttrs = timelineOpenAttrs(nodeKey, tlChoices, isLive);
         return `<details class="columbia-tl-thought${isLive ? " is-streaming" : ""}"${openAttrs}>
           <summary class="columbia-tl-summary">${headerHtml}</summary>
           <div class="columbia-thought-body${isLive && !node.waiting ? " is-streaming" : ""}">${bodyHtml}${isLive && !node.waiting && rawText ? `<span class="columbia-stream-caret" aria-hidden="true"></span>` : ""}</div>
@@ -4863,13 +4882,13 @@ function sameQuestionList(a, b) {
           }
           button.classList.add("is-copied");
           button.innerHTML = ICON_CHECK;
-          button.title = "已复制";
+          setElementTitle(button, "已复制");
           button.setAttribute("aria-label", "已复制");
           setTimeout(() => {
             if (!button.isConnected) return;
             button.classList.remove("is-copied");
             button.innerHTML = ICON_COPY;
-            button.title = "复制";
+            setElementTitle(button, "复制");
             button.setAttribute("aria-label", "复制");
           }, 1200);
         });
@@ -6147,12 +6166,12 @@ function sameQuestionList(a, b) {
       const session = activeSession();
       const provider = session ? session.provider : settings.provider;
       providerTriggerLabel.textContent = PROVIDERS[provider].label;
-      providerTrigger.title = PROVIDERS[provider].label;
+      setElementTitle(providerTrigger, PROVIDERS[provider].label);
       renderRuntimeOptions(provider);
       renderModelPicker();
       if (provider === "antigravity") void loadModels(provider);
       const recent = recentSessions();
-      recentTrigger.title = session ? `近期会话：${session.title}` : "暂无近期会话";
+      setElementTitle(recentTrigger, session ? `近期会话：${session.title}` : "暂无近期会话");
       recentTrigger.disabled = !recent.length;
       renameBtn.disabled = !session;
       updateComposerState();
@@ -6176,18 +6195,18 @@ function sameQuestionList(a, b) {
       sandboxBtn.hidden = !isAgy;
       if (isAgy) {
         effortTriggerLabel.textContent = optionLabel(EFFORT_OPTIONS, cfg.effort || "");
-        permissionTrigger.title = "权限模式";
+        setElementTitle(permissionTrigger, "权限模式");
         permissionTriggerLabel.textContent = optionLabel(AG_MODE_OPTIONS, cfg.mode || "accept-edits");
         const sandboxOn = Boolean(cfg.sandbox);
         sandboxBtn.classList.toggle("on", sandboxOn);
         sandboxBtn.setAttribute("aria-pressed", sandboxOn ? "true" : "false");
-        sandboxBtn.title = sandboxOn ? "终端沙箱：开" : "终端沙箱：关";
+        setElementTitle(sandboxBtn, sandboxOn ? "终端沙箱：开" : "终端沙箱：关");
       } else if (provider === "codex") {
-        permissionTrigger.title = "权限";
+        setElementTitle(permissionTrigger, "权限");
         permissionTriggerLabel.textContent = optionLabel(PERMISSION_OPTIONS, cfg.permission || "workspace-write");
       } else {
         effortTriggerLabel.textContent = optionLabel(DSH_EFFORT_OPTIONS, cfg.effort || "");
-        permissionTrigger.title = "权限";
+        setElementTitle(permissionTrigger, "权限");
         permissionTriggerLabel.textContent = optionLabel(PERMISSION_OPTIONS, cfg.permission || "workspace-write");
         approvalTriggerLabel.textContent = optionLabel(APPROVAL_OPTIONS, cfg.approval || "ask");
       }
@@ -6212,8 +6231,9 @@ function sameQuestionList(a, b) {
       const models = (modelCache[provider] && modelCache[provider].models) || [];
       const found = models.find((item) => item.value === current);
       const text = current ? (found ? found.label : formatModelFallbackLabel(provider, current)) : "默认模型";
+      const modelTitle = found && found.group ? `${found.group} · ${found.label}` : (current || text);
       modelLabel.textContent = text;
-      modelLabel.title = found && found.group ? `${found.group} · ${found.label}` : (current || text);
+      setElementTitle(modelLabel, modelTitle);
       modelLabel.classList.toggle("is-default", !current);
       if (!modelMenu.hidden) renderModelMenu();
     }
@@ -6464,9 +6484,10 @@ function sameQuestionList(a, b) {
       const running = session ? activeRuns.has(session.id) : false;
       const text = getComposerText().trim();
       const hasAttachments = currentComposerImages(session).length > 0 || currentComposerFiles(session).length > 0;
+      const sendTitle = running ? "停止" : "发送";
       sendBtn.dataset.action = running ? "stop" : "send";
-      sendBtn.title = running ? "停止" : "发送";
-      sendBtn.setAttribute("aria-label", sendBtn.title);
+      setElementTitle(sendBtn, sendTitle);
+      sendBtn.setAttribute("aria-label", sendTitle);
       sendBtn.disabled = !ready || rewindInFlight || checkpointBusy || (!running && !text && !hasAttachments);
       syncComposerEmpty();
     }
@@ -6476,7 +6497,7 @@ function sameQuestionList(a, b) {
       const snapshot = ctx.snapshot;
       if (!snapshot) {
         contextEl.textContent = ctx.label || "未打开文档";
-        contextEl.removeAttribute("title");
+        setElementTitle(contextEl, "");
         return;
       }
       const parts = [];
@@ -6486,12 +6507,12 @@ function sameQuestionList(a, b) {
       if (snapshot.selection && snapshot.selection.text) parts.push(`已选 ${snapshot.selection.text.length} 字符`);
       contextEl.textContent = parts.join(" · ");
       const cfg = settings.providers[currentProvider()];
-      contextEl.title = [snapshot.path || snapshot.name,
+      setElementTitle(contextEl, [snapshot.path || snapshot.name,
         activeSession()?.conversationId && !activeSession()?.replayHistory && activeSession()?.rulesFingerprint
           ? "发送内容：当前文稿路径、选区（规则未变更时不重复注入）"
           : "发送内容：当前文稿路径、选区、母版和 agent.md",
         snapshot.dirty || snapshot.isVirtual ? (writable(currentProvider(),cfg) && !snapshot.isVirtual ? "发送前保存当前文稿" : "附带当前未保存正文（最多 24000 字符）") : "",
-        activeSession()?.replayHistory ? "将重放本会话历史（上限 60k 字符）" : ""].filter(Boolean).join("\n");
+        activeSession()?.replayHistory ? "将重放本会话历史（上限 60k 字符）" : ""].filter(Boolean).join("\n"));
     }
 
     function renderContextUsage() {
@@ -6500,7 +6521,7 @@ function sameQuestionList(a, b) {
       const ctxUsage = session ? normalizeContextUsage(session.contextUsage) : null;
       if (!ctxUsage || ctxUsage.used <= 0) {
         contextUsageBtn.hidden = true;
-        contextUsageBtn.removeAttribute("title");
+        setElementTitle(contextUsageBtn, "");
         contextUsageBtn.classList.remove("is-warn", "is-high");
         return;
       }
@@ -6527,7 +6548,7 @@ function sameQuestionList(a, b) {
       const detail = hasSize
         ? `上下文 ${prefix}${formatUsageCount(ctxUsage.used)} / ${formatUsageCount(ctxUsage.size)} (${pctLabel})`
         : `上下文 ${prefix}${formatUsageCount(ctxUsage.used)} tokens`;
-      contextUsageBtn.title = detail;
+      setElementTitle(contextUsageBtn, detail);
       contextUsageBtn.setAttribute("aria-label", detail);
     }
 
@@ -6736,7 +6757,7 @@ function sameQuestionList(a, b) {
           const pendingNativeCardsHtml = hasNativeQuestions && message.status !== "running"
             ? renderQuestionCardsHtml(message.id, message.questions, canAnswerTl, questionDrafts, null, false)
             : "";
-          const tlStatusLabel = message.status === "error" ? "出错" : message.status === "canceled" ? "已停止" : "";
+          const tlStatusLabel = message.status === "running" ? "运行中" : message.status === "error" ? "出错" : message.status === "canceled" ? "已停止" : "";
           return `<div class="columbia-msg columbia-msg-assistant" data-message-id="${escapeHtml(message.id)}">
             <div class="columbia-msg-head"><span>Columbia</span>${tlStatusLabel ? `<span class="columbia-msg-status ${escapeHtml(message.status || "done")}">${tlStatusLabel}</span>` : ""}</div>
             ${tlHtml}
@@ -9282,7 +9303,7 @@ function sameQuestionList(a, b) {
             if (btnEl && btnEl.isConnected) {
               btnEl.classList.add("is-applied");
               btnEl.textContent = "已应用";
-              btnEl.title = "已应用到编辑器";
+              setElementTitle(btnEl, "已应用到编辑器");
             } else {
               queueRender();
             }
