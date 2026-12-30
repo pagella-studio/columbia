@@ -1525,6 +1525,14 @@ details[open] > .columbia-tl-summary::after {
 .columbia-tl-tool-group.is-streaming > .columbia-tl-summary {
   color: var(--col-text);
 }
+.columbia-tl-process > .columbia-tl-process-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 12px;
+  border-inline-start: 1px solid var(--col-border);
+}
 .columbia-tl-text {
   margin: 2px 0;
 }

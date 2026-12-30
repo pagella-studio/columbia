@@ -2488,6 +2488,58 @@ function sameQuestionList(a, b) {
     return ` data-tl-node="${escapeHtml(key)}"${defaultOpen ? " open" : ""}`;
   }
 
+  function summarizeTimelineProcessRun(nodes) {
+    let thoughtCount = 0;
+    let thoughtMs = 0;
+    let toolMs = 0;
+    let reads = 0;
+    let searches = 0;
+    let edits = 0;
+    let cmds = 0;
+    let other = 0;
+    let errors = 0;
+    const countTool = (item) => {
+      if (item.status === "error") errors++;
+      const kind = workflowToolKind(item);
+      if (kind === "read") reads++;
+      else if (kind === "search") searches++;
+      else if (kind === "edit") edits++;
+      else if (kind === "execute") cmds++;
+      else other++;
+      if (Number.isFinite(Number(item.durationMs)) && Number(item.durationMs) > 0) {
+        toolMs += Number(item.durationMs);
+      }
+    };
+    for (const node of nodes) {
+      if (node.type === "thought") {
+        thoughtCount++;
+        if (Number.isFinite(Number(node.durationMs)) && Number(node.durationMs) > 0) {
+          thoughtMs += Number(node.durationMs);
+        }
+      } else if (node.type === "tool") {
+        countTool(node);
+      } else if (node.type === "tool_group" && Array.isArray(node.items)) {
+        for (const child of node.items) countTool(child);
+      }
+    }
+    const toolCount = reads + searches + edits + cmds + other;
+    const parts = [
+      reads && `读取 ${reads} 个文件`,
+      searches && `搜索 ${searches} 次`,
+      edits && `编辑 ${edits} 个文件`,
+      cmds && `运行 ${cmds} 条命令`,
+      other && `${other} 项操作`,
+      thoughtCount > 0 && (toolCount > 0
+        ? `思考 ${thoughtCount} 次`
+        : (thoughtMs >= 1000
+          ? `思考了 ${Math.max(1, Math.round(thoughtMs / 1000))} 秒`
+          : `思考 ${thoughtCount} 次`)),
+    ].filter(Boolean);
+    const label = parts.length ? parts.join(" · ") : `${nodes.length} 步工作过程`;
+    const totalMs = thoughtMs + toolMs;
+    return { label, errors, totalMs };
+  }
+
   function renderTimelineBlocksHtml(message, opts = {}) {
     const rawBlocks = Array.isArray(message.timelineBlocks) ? message.timelineBlocks : [];
     const running = message.status === "running";
@@ -2510,7 +2562,7 @@ function sameQuestionList(a, b) {
       ? `<div class="columbia-tl-plan">${renderWorkflowPlanHtml(message.workflowPlan)}</div>`
       : "";
 
-    const bodyParts = grouped.map((node, idx) => {
+    const renderNode = (node, idx) => {
       const isLast = idx === grouped.length - 1;
       if (node.type === "thought") {
         const isLive = running && isLast && !node.sealed;
@@ -2574,9 +2626,40 @@ function sameQuestionList(a, b) {
         return `${mdHtml ? `<div class="columbia-msg-content columbia-tl-text${isActiveText && activeTextStreaming ? " is-streaming" : ""}" data-tl-block-id="${escapeHtml(node.id)}"${isActiveText ? ' data-tl-active-text="1"' : ""}>${mdHtml}</div>` : ""}${pendingDots}${inlineQuestionCards}`;
       }
       return "";
-    }).join("");
+    };
 
-    return `${planHtml}<div class="columbia-tl-stream">${bodyParts}</div>`;
+    const isProcessNode = (node) => node && (node.type === "thought" || node.type === "tool" || node.type === "tool_group");
+    const bodyParts = [];
+    if (running) {
+      for (let i = 0; i < grouped.length; i++) bodyParts.push(renderNode(grouped[i], i));
+    } else {
+      for (let i = 0; i < grouped.length; i++) {
+        if (!isProcessNode(grouped[i])) {
+          bodyParts.push(renderNode(grouped[i], i));
+          continue;
+        }
+        let j = i;
+        while (j < grouped.length && isProcessNode(grouped[j])) j++;
+        const runNodes = grouped.slice(i, j);
+        if (runNodes.length < 2) {
+          bodyParts.push(renderNode(runNodes[0], i));
+        } else {
+          const procSummary = summarizeTimelineProcessRun(runNodes);
+          const procKey = `tlproc:${runNodes[0].id}`;
+          const openAttrs = timelineOpenAttrs(procKey, tlChoices, false);
+          const errorBadge = procSummary.errors > 0 ? `<span class="columbia-wf-badge is-error">${procSummary.errors} 项失败</span>` : "";
+          const dur = procSummary.totalMs > 0 ? `<span class="columbia-wf-dur">${escapeHtml(formatWorkflowDuration(procSummary.totalMs, true))}</span>` : "";
+          const innerHtml = runNodes.map((item, offset) => renderNode(item, i + offset)).join("");
+          bodyParts.push(`<details class="columbia-tl-process"${openAttrs}>
+            <summary class="columbia-tl-summary"><span>${escapeHtml(procSummary.label)}</span>${errorBadge}${dur}</summary>
+            <div class="columbia-tl-process-body">${innerHtml}</div>
+          </details>`);
+        }
+        i = j - 1;
+      }
+    }
+
+    return `${planHtml}<div class="columbia-tl-stream">${bodyParts.join("")}</div>`;
   }
 
   function workflowToolKind(tool) {

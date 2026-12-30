@@ -1307,6 +1307,9 @@ test("chronological timelineBlocks interleave thought, text, tools, question, an
     renderThoughtMarkdown: (raw) => `<p>${raw}</p>`,
     renderTextMarkdown: (raw) => `<p>${raw}</p>`,
   });
+  assert.match(doneHtml, /<details class="columbia-tl-process" data-tl-node="tlproc:[^"]+">/);
+  assert.doesNotMatch(doneHtml, /<details class="columbia-tl-process"[^>]*\bopen\b/);
+  assert.match(doneHtml, /读取 2 个文件 · 思考 1 次/);
   assert.match(doneHtml, /已读取 2 个文件/);
   assert.match(doneHtml, /最终结论。/);
   assert.doesNotMatch(doneHtml, /正在思考/);
