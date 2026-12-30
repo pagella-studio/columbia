@@ -91,6 +91,7 @@
   const settingsSubscribers = new Set();
   const MAX_CHAT_CONTEXTS = 8;
   const MAX_CHAT_CONTEXT_CHARS = 12000;
+  const MAX_PROMPT_SELECTION_CHARS = 6000;
   const pendingChatContexts = [];
   let activeDropdown = null;
 
@@ -1193,7 +1194,7 @@
       return `<div class="columbia-code-block">${headHtml}<pre class="columbia-code"><code>${escapeHtml(cleanCode)}</code></pre></div>`;
     }
 
-    function renderExample(lines, index, replaceLines) {
+    function renderExample(lines, index, replaceLines, original = "") {
       // Timeline text blocks are rendered independently; their local indexes
       // must not share view or applied state with another block in the message.
       const key = options.exampleBlockId ? `${options.exampleBlockId}:${index}` : String(index);
@@ -1202,7 +1203,7 @@
       const applyBtnHtml = options.exampleViews
         ? `<span class="columbia-example-sep" aria-hidden="true"></span><button type="button" class="columbia-example-apply${applied ? " is-applied" : ""}" data-example-apply="${escapeHtml(key)}" title="${applied ? "已应用到编辑器" : "在编辑器中预览差异并应用"}">${applied ? "已应用" : "应用"}</button>`
         : "";
-      return `<blockquote class="columbia-example" data-columbia-example="${escapeHtml(key)}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}>
+      return `<blockquote class="columbia-example" data-columbia-example="${escapeHtml(key)}" data-mode="${raw ? "raw" : "preview"}"${replaceLines ? ' data-replace-lines="true"' : ""}${original ? ` data-example-original="${escapeHtml(original)}"` : ""}>
         <div class="columbia-example-switch" role="group" aria-label="Example view">
           <button type="button" data-example-view="preview" aria-pressed="${!raw}">Preview</button>
           <button type="button" data-example-view="raw" aria-pressed="${Boolean(raw)}">Raw</button>
@@ -1340,7 +1341,7 @@
             quoteLines.push(lines[j].replace(/^[ \t]{0,3}>[ \t]?/, ""));
             j += 1;
           }
-          const marker = topLevel && /^\[!EXAMPLE(:LINE)?\]\s*$/i.exec(quoteLines[0]);
+          const marker = topLevel && /^\[!EXAMPLE(?::(LINE|REPLACE))?\]\s*$/i.exec(quoteLines[0]);
           const markedExample = Boolean(marker);
           let preceding = i - 1;
           while (preceding >= 0 && !lines[preceding].trim()) preceding -= 1;
@@ -1348,9 +1349,21 @@
           const introducedExample = topLevel && !/^\s{0,3}>/.test(intro) &&
             /(?:示例|示范|参考写法|改写如下|\bexample\b|\bsample\b).*[:：]\s*$/i.test(intro);
           const body = markedExample ? quoteLines.slice(1) : quoteLines;
-          html += options?.exampleViews && (markedExample || introducedExample) && body.some((line) => line.trim())
-            ? renderExample(body, exampleIndex++, Boolean(marker && marker[1]))
-            : `<blockquote>${renderBlocks(body, false)}</blockquote>`;
+          const mode = marker?.[1]?.toUpperCase();
+          if (mode === "REPLACE") {
+            const divider = body.indexOf("[!REPLACEMENT]");
+            const original = body.slice(0, divider).join("\n");
+            const replacement = body.slice(divider + 1);
+            const complete = divider > 0 && original.trim() && replacement.some((line) => line.trim()) &&
+              !replacement.includes("[!REPLACEMENT]");
+            html += options?.exampleViews && complete
+              ? renderExample(replacement, exampleIndex++, false, original)
+              : `<blockquote>${renderBlocks(complete ? replacement : quoteLines, false)}</blockquote>`;
+          } else {
+            html += options?.exampleViews && (markedExample || introducedExample) && body.some((line) => line.trim())
+              ? renderExample(body, exampleIndex++, mode === "LINE")
+              : `<blockquote>${renderBlocks(body, false)}</blockquote>`;
+          }
           i = j - 1;
           continue;
         }
@@ -1730,6 +1743,8 @@ function sameQuestionList(a, b) {
         questionAnswers: normalizeQuestionAnswers(m.questionAnswers),
         questionRounds: normalizeQuestionRounds(m.questionRounds),
         contexts: normalizeChatContexts(m.contexts),
+        applySelection: normalizeChatContexts([m.applySelection])[0],
+        applyDocument: normalizeApplyDocument(m.applyDocument),
         images: normalizeChatImages(m.images),
         files: normalizeChatFiles(m.files),
         usage: m.usage || null,
@@ -3214,6 +3229,9 @@ function sameQuestionList(a, b) {
         text,
         chars: Math.max(normalized.length, Math.round(Number(item.chars) || 0)),
         truncated: Boolean(item.truncated) || normalized.length > MAX_CHAT_CONTEXT_CHARS,
+        ...(item.repeated === true ? { repeated: true } : {}),
+        ...(typeof item.before === "string" && typeof item.after === "string"
+          ? { before: item.before.slice(-48), after: item.after.slice(0, 48) } : {}),
         isVirtual: Boolean(item.isVirtual),
         dirty: Boolean(item.dirty),
         capturedAt: Math.round(Number(item.capturedAt) || Date.now()),
@@ -3227,13 +3245,12 @@ function sameQuestionList(a, b) {
     const markdown = String(snapshot.markdown || "");
     const rawSelection = String(snapshot?.selection?.text || "");
     if (!rawSelection.trim()) {
-      const normalizedDoc = markdown.replace(/\r\n?/g, "\n");
-      const lines = normalizedDoc.split("\n");
+      const lines = markdown.split(/\r?\n/);
       const cursorLine = Math.max(1, Math.min(lines.length || 1, Math.round(Number(snapshot.cursorLine) || 1)));
       const lineText = String(lines[cursorLine - 1] ?? "");
       if (lineText.trim()) {
         let from = 0;
-        for (let i = 0; i < cursorLine - 1; i++) from += lines[i].length + 1;
+        for (let i = 1; i < cursorLine; i++) from = markdown.indexOf("\n", from) + 1;
         const to = from + lineText.length;
         const text = lineText.slice(0, MAX_CHAT_CONTEXT_CHARS);
         return {
@@ -3249,6 +3266,9 @@ function sameQuestionList(a, b) {
           text,
           chars: lineText.length,
           truncated: lineText.length > MAX_CHAT_CONTEXT_CHARS,
+          repeated: findTextRangeInDoc(markdown, lineText).ambiguous === true,
+          before: markdown.slice(Math.max(0, from - 48), from),
+          after: markdown.slice(to, to + 48),
           isVirtual: Boolean(snapshot.isVirtual),
           dirty: Boolean(snapshot.dirty),
           capturedAt: Date.now(),
@@ -3289,6 +3309,9 @@ function sameQuestionList(a, b) {
       text,
       chars: normalized.length,
       truncated: normalized.length > MAX_CHAT_CONTEXT_CHARS,
+      repeated: findTextRangeInDoc(markdown, normalized).ambiguous === true,
+      before: markdown.slice(Math.max(0, from - 48), from),
+      after: markdown.slice(to, to + 48),
       isVirtual: Boolean(snapshot.isVirtual),
       dirty: Boolean(snapshot.dirty),
       capturedAt: Date.now(),
@@ -3467,6 +3490,7 @@ function sameQuestionList(a, b) {
     lines.push("- 只维护标准 Markdown：标题用 #，公式用 $...$ / $$...$$，表格用 GFM 管道表格，图片用 ![说明](路径)，交叉引用严格使用下文配置的语法。");
     lines.push("- 回复中可直接粘贴进文稿的 Markdown 示例，用顶层引用块呈现，首行写 `> [!EXAMPLE]`，其余引用行放原始正文。普通引用、代码示例和分析请沿用常规 Markdown。");
     lines.push("- 示例改写句内选区时，只返回选区对应的片段。若要替换选区所在的完整行，首行用 `> [!EXAMPLE:LINE]` 并返回这些行的完整新文。改写整张表格时返回完整的 Markdown 表格，包含表头和分隔行。");
+    lines.push("- 建议对文稿的具体改写使用 `> [!EXAMPLE:REPLACE]`。随后逐行照抄要替换的 Markdown 原文，用独立一行 `> [!REPLACEMENT]` 分隔，再逐行给出新文。每行（含段间空行）均保留引用标记 `>`。原文应在目标文档中唯一匹配，保留空格、标记和公式，必要时扩大原文范围并在新文保留这部分上下文。每处修改单独成块；无法核对原文时提供普通建议。");
     lines.push("- 不要在正文里手写字体、字号、颜色、页边距或缩进空格来模拟 Word 排版；不要把整篇文档包进代码围栏，也不要自行生成 .docx 替代 Markdown。");
     lines.push("- 在 Word 预览与导出中，正文 Markdown 加粗 **...** 会被去除，只有标题和题注使用母版定义的强调样式；不要依赖正文加粗表达重点。");
     lines.push("- 修改已有文件时保留 YAML Frontmatter、原有标题结构和引用标记，只改与用户任务相关的内容。");
@@ -3558,7 +3582,7 @@ function sameQuestionList(a, b) {
       if (snapshot.selection && snapshot.selection.text && !selectionAlreadyAttached) {
         const selected = snapshot.selection.text;
         lines.push(`当前选区（${selected.length} 字符）：`);
-        lines.push(clipText(selected, 6000));
+        lines.push(clipText(selected, MAX_PROMPT_SELECTION_CHARS));
       } else if (!selectionAlreadyAttached) {
         lines.push("当前选区：无");
       }
@@ -4144,23 +4168,17 @@ function sameQuestionList(a, b) {
     };
   }
 
-  function findTextRangeInDoc(markdown, search) {
+  function findTextRangeInDoc(markdown, search, filter = null) {
     const doc = String(markdown ?? "");
     const needle = String(search ?? "");
     if (!needle) return { ok: false, reason: "待替换的原文片段为空" };
     // Check uniqueness across both newline styles and return original offsets.
     const normDoc = doc.replace(/\r\n/g, "\n");
     const normNeedle = needle.replace(/\r\n/g, "\n");
-    const normFirst = normDoc.indexOf(normNeedle);
-    if (normFirst < 0) {
-      return { ok: false, reason: "未在目标文档中找到对应的原文片段，可能已被修改" };
-    }
-    if (normDoc.indexOf(normNeedle, normFirst + 1) >= 0) {
-      return { ok: false, reason: "文档中存在多处相同原文，无法唯一定位，请先选中目标内容" };
-    }
+    const newlineOffsets = normDoc.length === doc.length ? [] : [...normNeedle.matchAll(/\n/g)].map((m) => m.index);
+    let nIdx = 0;
+    let oIdx = 0;
     const mapOffset = (targetNormOffset) => {
-      let nIdx = 0;
-      let oIdx = 0;
       while (oIdx < doc.length && nIdx < targetNormOffset) {
         if (doc[oIdx] === "\r" && doc[oIdx + 1] === "\n") oIdx += 2;
         else oIdx += 1;
@@ -4168,9 +4186,17 @@ function sameQuestionList(a, b) {
       }
       return oIdx;
     };
-    const from = mapOffset(normFirst);
-    const to = mapOffset(normFirst + normNeedle.length);
-    return { ok: true, from, to, expectedText: doc.slice(from, to) };
+    let match = null;
+    for (let index = normDoc.indexOf(normNeedle); index >= 0; index = normDoc.indexOf(normNeedle, index + 1)) {
+      const from = mapOffset(index);
+      // The match can overlap the next candidate. Keep the mapper at its start.
+      const extra = newlineOffsets.reduce((count, offset) => count + Number(doc[from + offset + count] === "\r"), 0);
+      const to = from + normNeedle.length + extra;
+      if (filter && !filter(from, to)) continue;
+      if (match) return { ok: false, ambiguous: true, reason: "文档中存在多处相同原文，请选中目标内容后再应用" };
+      match = { ok: true, from, to, expectedText: doc.slice(from, to) };
+    }
+    return match || { ok: false, reason: "未找到示例中的原文，可能已被修改。请基于当前原文重新生成示例" };
   }
 
   function expandSpanToFullLines(markdown, from, to, rawProposed) {
@@ -4226,6 +4252,41 @@ function sameQuestionList(a, b) {
     const req = normalizedPath(requestedPath).replace(/^(?:\.\/)+/, "");
     const absolute = /^(?:[a-z]:\/|\/)/.test(req);
     return actual === req || (!absolute && actual.endsWith(`/${req}`));
+  }
+
+  function normalizeApplyDocument(value) {
+    const path = typeof value?.path === "string" && !value.isVirtual ? value.path : "";
+    const docId = typeof value?.docId === "string" ? value.docId : "";
+    return path || docId ? { path, docId } : undefined;
+  }
+
+  function matchesApplyDocument(snapshot, target) {
+    return target.path && !target.isVirtual ? matchesDocPath(snapshot.path, target.path) :
+      !target.docId || snapshot.docId === target.docId;
+  }
+
+  function locateBoundSelection(doc, context, selection) {
+    if (context.truncated) {
+      return { ok: false, reason: "会话中的原文选区已截断，请选中较短的原文后重新生成示例" };
+    }
+    const located = findTextRangeInDoc(doc, context.text);
+    if (!located.ambiguous && (!located.ok || !context.repeated)) return located;
+    const explicit = findTextRangeInDoc(doc, context.text, (from, to) => from === selection?.from && to === selection?.to);
+    if (explicit.ok) return explicit;
+    const { before, after } = context;
+    if (before || after) {
+      const normalize = (text) => text.replace(/\r\n/g, "\n");
+      const prefix = normalize(before || "");
+      const suffix = normalize(after || "");
+      const anchored = findTextRangeInDoc(doc, context.text, (from, to) =>
+        normalize(doc.slice(Math.max(0, from - prefix.length * 2), from)).endsWith(prefix) &&
+        normalize(doc.slice(to, to + suffix.length * 2)).startsWith(suffix)
+      );
+      if (anchored.ok) return anchored;
+    }
+    return located.ok
+      ? { ok: false, reason: "原文曾出现在多处，请选中目标内容后再应用" }
+      : located;
   }
 
   function extractLineHints(text) {
@@ -4371,7 +4432,7 @@ function sameQuestionList(a, b) {
     return blocks.length === 1 && blocks[0].isTable && blocks[0].text === example;
   }
 
-  function expandExampleSelection(doc, from, to, proposedText, replaceLines) {
+  function expandExampleSelection(doc, from, to, proposedText, replaceLines, literal = false) {
     const end = to > from && doc[to - 1] === "\n"
       ? to - (doc[to - 2] === "\r" ? 2 : 1)
       : to;
@@ -4384,7 +4445,7 @@ function sameQuestionList(a, b) {
     const inTable = doc.includes("|") && (wholeTable || markdownTableCells(line).length)
       ? splitMarkdownBlocksForMatch(doc).filter((block) => block.isTable && block.from < to && block.to >= from)
       : [];
-    if (wholeTable && inTable.length) {
+    if (wholeTable && inTable.length && (!literal || (from === inTable[0].from && end === inTable[0].to))) {
       const [table] = inTable;
       if (inTable.length !== 1 || from < table.from || end > table.to) {
         return { ok: false, reason: "请选择一张表格内的内容后再应用整表修改" };
@@ -4397,12 +4458,12 @@ function sameQuestionList(a, b) {
     const suffix = doc.slice(end, lineTo);
     const retainsEdges = (prefix || suffix) && (!prefix || proposedText.startsWith(prefix)) &&
       (!suffix || proposedText.endsWith(suffix));
-    const wholeLines = replaceLines || (oldHeading && newHeading) || retainsEdges ||
-      (wholeTable && !prefix && !suffix);
-    if (wholeTable && !wholeLines) {
+    const wholeLines = !literal && (replaceLines || (oldHeading && newHeading) || retainsEdges ||
+      (wholeTable && !prefix && !suffix));
+    if (!literal && wholeTable && !wholeLines) {
       return { ok: false, reason: "整表修改需要选中目标表格或完整的原文行" };
     }
-    if (!wholeLines && !inTable.length && !line.includes("\n") && !proposed.includes("\n") &&
+    if (!literal && !wholeLines && !inTable.length && !line.includes("\n") && !proposed.includes("\n") &&
         !/^\s*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|\|)/.test(line) &&
         /[。！？.!?][”’」』）)"']*$/.test(proposed)) {
       const segments = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(line);
@@ -4550,7 +4611,7 @@ function sameQuestionList(a, b) {
     return { ok: false, reason: "未能唯一定位目标段落，请先在编辑器中选中要替换的原文再点击「应用」" };
   }
 
-  function resolveExampleApplyTarget(snapshot, priorContexts, proposedText, hintText = "", replaceLines = false) {
+  function resolveExampleApplyTarget(snapshot, priorContexts, proposedText, hintText = "", replaceLines = false, original = "", applyDocument = null) {
     if (!snapshot || typeof snapshot.markdown !== "string") {
       return { ok: false, reason: "请先打开要应用的 Markdown 文档" };
     }
@@ -4563,28 +4624,44 @@ function sameQuestionList(a, b) {
     };
     const contextSelections = (Array.isArray(priorContexts) ? priorContexts : [])
       .filter((item) => item?.kind === "selection" && item.text);
-    const selections = contextSelections.filter((item) => {
-      if (item.path) return matchesDocPath(snapshot.path, item.path);
-      if (item.docId) return item.docId === snapshot.docId;
-      return !item.docId && !item.path;
-    });
+    const selections = contextSelections.filter((item) => matchesApplyDocument(snapshot, item));
     if (contextSelections.length && !selections.length) {
       return { ok: false, reason: "当前文档与会话中的选区不一致，请打开原文档" };
     }
-    if (selections.length === 1) {
-      const ctx = selections[0];
-      const from = Number(ctx.from);
-      const to = Number(ctx.to);
-      if (Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from && to <= doc.length && doc.slice(from, to) === ctx.text) {
-        return finalize(from, to, ctx.text);
+    const sel = snapshot.selection;
+    if (original) {
+      if (!contextSelections.length && applyDocument && !matchesApplyDocument(snapshot, applyDocument)) {
+        return { ok: false, reason: "请打开生成示例时的文档后再应用" };
       }
-      const located = findTextRangeInDoc(doc, ctx.text);
+      const boundContext = selections.length === 1 ? selections[0] : null;
+      if (boundContext?.repeated && !boundContext.truncated &&
+          boundContext.text.replace(/\r\n/g, "\n").includes(original.replace(/\r\n/g, "\n"))) {
+        const bound = locateBoundSelection(doc, boundContext, sel);
+        if (!bound.ok) return bound;
+        const located = findTextRangeInDoc(doc, original, (from, to) => from >= bound.from && to <= bound.to);
+        return located.ok ? expandExampleSelection(doc, located.from, located.to, proposedText, false, true) : located;
+      }
+      let located = findTextRangeInDoc(doc, original);
+      if (located.ambiguous && sel?.to > sel?.from) {
+        const selected = findTextRangeInDoc(doc, original, (from, to) => from >= sel.from && to <= sel.to);
+        if (selected.ok) located = selected;
+      }
+      if (located.ambiguous && selections.length === 1) {
+        const bound = locateBoundSelection(doc, selections[0], sel);
+        if (bound.ok) {
+          const anchored = findTextRangeInDoc(doc, original, (from, to) => from >= bound.from && to <= bound.to);
+          if (anchored.ok) located = anchored;
+        }
+      }
+      return located.ok ? expandExampleSelection(doc, located.from, located.to, proposedText, false, true) : located;
+    }
+    if (selections.length === 1) {
+      const located = locateBoundSelection(doc, selections[0], sel);
       if (located.ok) {
         return finalize(located.from, located.to, located.expectedText);
       }
       return located;
     }
-    const sel = snapshot.selection;
     if (sel && Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.from >= 0 && sel.to > sel.from && sel.to <= doc.length) {
       const expectedText = doc.slice(sel.from, sel.to);
       return finalize(sel.from, sel.to, expectedText);
@@ -7635,8 +7712,13 @@ function sameQuestionList(a, b) {
         validateRunDocument(ctx);
         const { baseline } = prepared;
         const shouldAutoName = session.title === "新会话" && !session.titleManuallyRenamed;
+        const applySelection = ctx.snapshot?.selection?.text?.trim()
+          ? buildChatContextAttachment(ctx.snapshot)
+          : undefined;
+        if (applySelection?.chars > MAX_PROMPT_SELECTION_CHARS) applySelection.truncated = true;
         const message = { id: uid("msg"), role: "user", content: rawValue, contexts: attachedContexts.map((context) => ({ ...context })), images: attachedImages.map((img) => ({ ...img })), files: attachedFiles.map((file) => ({ ...file })), status: "done", createdAt: Date.now(),
-          scope, checkpoint: write ? "unavailable" : "empty" };
+          scope, checkpoint: write ? "unavailable" : "empty",
+          applySelection, applyDocument: normalizeApplyDocument(ctx.snapshot) };
         const binding = JSON.stringify([provider, cfg, scope]);
         if (session.conversationId && session.binding !== binding) {
           killSessionRuntime(session.id);
@@ -8753,7 +8835,7 @@ function sameQuestionList(a, b) {
         const rawText = rawEl ? String(rawEl.value || "") : "";
         if (msgId && rawText) {
           const replaceLines = example.dataset.replaceLines === "true";
-          void applyExampleToEditor(msgId, applyExampleBtn, rawText, replaceLines);
+          void applyExampleToEditor(msgId, applyExampleBtn, rawText, replaceLines, example.dataset.exampleOriginal || "");
         }
         return;
       }
@@ -9136,7 +9218,7 @@ function sameQuestionList(a, b) {
     };
 
     let applyAttempt = 0;
-    const applyExampleToEditor = async (messageId, btnEl, rawText, replaceLines) => {
+    const applyExampleToEditor = async (messageId, btnEl, rawText, replaceLines, original) => {
       const session = activeSession();
       if (!session) return;
       const msgIdx = session.messages.findIndex((item) => item.id === messageId);
@@ -9148,20 +9230,31 @@ function sameQuestionList(a, b) {
           break;
         }
       }
-      const priorContexts = priorUser && Array.isArray(priorUser.contexts) ? priorUser.contexts : [];
-      const uniqueSel = priorContexts.filter((c) => c && c.kind === "selection" && c.path);
-      const targetPath = uniqueSel.length === 1 ? uniqueSel[0].path : "";
+      const attachedContexts = priorUser?.contexts || [];
+      const attachedSelections = attachedContexts.filter((c) => c.kind === "selection");
+      const attachedFiles = attachedContexts.filter((c) => c.kind === "file");
+      const applyDocument = original && attachedFiles.length === 1 ? attachedFiles[0] : priorUser?.applyDocument;
+      const implicitSelection = priorUser?.applySelection;
+      const priorContexts = attachedSelections.length ? attachedSelections :
+        implicitSelection && (!original || !applyDocument?.path || matchesDocPath(implicitSelection.path, applyDocument.path))
+          ? [implicitSelection] : [];
+      const paths = [...new Map(priorContexts.filter((c) => c.path && !c.isVirtual)
+        .map((c) => [normalizedPath(c.path), c.path])).values()];
+      const targetPath = paths.length === 1 && priorContexts.every((c) => c.path && !c.isVirtual) ? paths[0] :
+        original && !priorContexts.length ? applyDocument?.path : "";
+      const folders = () => JSON.stringify((api.workspace?.getFolders?.() || []).map(normalizedPath).sort());
+      const initialFolders = folders();
       const attempt = ++applyAttempt;
       const snapshot = await resolveSnapshotForPath(targetPath);
-      if (disposed || attempt !== applyAttempt) return;
+      if (disposed || attempt !== applyAttempt || activeSession() !== session || folders() !== initialFolders) return;
       if (!snapshot && targetPath) {
-        api.notify("无法唯一打开会话选区所在的文档，请先打开原文档");
+        api.notify("无法打开示例对应的文档，请先打开原文档");
         return;
       }
       const exampleKey = String(btnEl?.dataset?.exampleApply ?? "");
       const assistantMsg = session.messages[msgIdx];
       const hintText = assistantMsg ? String(assistantMsg.content || "") : "";
-      const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText, replaceLines);
+      const resolved = resolveExampleApplyTarget(snapshot, priorContexts, rawText, hintText, replaceLines, original, applyDocument);
       if (!resolved.ok) {
         api.notify(resolved.reason);
         return;

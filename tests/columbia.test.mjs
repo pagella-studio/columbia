@@ -1569,6 +1569,62 @@ test("Apply refuses a same-named document and a stale bound selection", () => {
   assert.equal(plugin.findTextRangeInDoc(mixedNewlines, "第一行\n第二行").ok, false);
 });
 
+test("Apply binds repeated attachment text by surrounding context and never applies a clipped selection", () => {
+  const text = "相同片段\n第二行";
+  const markdown = "第一处前文\r\n相同片段\r\n第二行\r\n" + "甲".repeat(60) +
+    "\r\n第二处标题\r\n相同片段\r\n第二行\r\n第二处后文";
+  const from = markdown.lastIndexOf("相同片段");
+  const to = from + text.length + 1;
+  const snapshot = { path: "C:/w/a.md", markdown, selection: { from, to, text } };
+  const context = plugin.buildChatContextAttachment(snapshot);
+  const shifted = { ...snapshot, markdown: "新增前文\n" + markdown, selection: { from: 0, to: 0 } };
+  const result = plugin.resolveExampleApplyTarget(shifted, [context], "新文");
+  assert.equal(result.ok, true);
+  assert.equal(result.from, shifted.markdown.lastIndexOf("相同片段"));
+  assert.equal(result.expectedText, "相同片段\r\n第二行");
+  assert.equal(plugin.resolveExampleApplyTarget(shifted, [{ ...context, truncated: true }], "新文").ok, false);
+  const changed = { ...shifted, markdown: markdown.slice(0, from) + "已修改\r\n第二行\r\n第二处后文" };
+  assert.equal(plugin.resolveExampleApplyTarget(changed, [context], "新文").ok, false);
+  assert.equal(plugin.resolveExampleApplyTarget(changed, [context], "新文", "", false, "相同片段").ok, false);
+  const cursor = plugin.buildChatContextAttachment({ ...snapshot, selection: {}, cursorLine: 6 });
+  assert.equal(cursor.from, from);
+  assert.equal(markdown.slice(cursor.from, cursor.to), "相同片段");
+});
+
+test("Anchored examples render only the replacement and require complete source and replacement sections", () => {
+  const html = plugin.renderMarkdown("> [!EXAMPLE:REPLACE]\n> 原文 \"甲\"\n>\n> 原文乙\n> [!REPLACEMENT]\n> 新文", { exampleViews: true });
+  assert.match(html, /data-example-original="原文 &quot;甲&quot;\n\n原文乙"/);
+  assert.match(html, /data-example-preview><p>新文<\/p>/);
+  assert.match(html, /data-example-raw[^>]*>\n新文<\/textarea>/);
+  for (const incomplete of ["> 原文", "> 原文\n> [!REPLACEMENT]", "> [!REPLACEMENT]\n> 新文"]) {
+    assert.doesNotMatch(plugin.renderMarkdown("参考写法：\n> [!EXAMPLE:REPLACE]\n" + incomplete,
+      { exampleViews: true }), /data-example-apply/);
+  }
+});
+
+test("Anchored Apply replaces exactly the source span, preserves CRLF and rejects conflicts", () => {
+  const markdown = "导语。目标句。相邻句。\r\n\r\n### 标题\r\n尾文";
+  const path = "C:/w/a.md";
+  const snapshot = { markdown, path };
+  const result = plugin.resolveExampleApplyTarget(snapshot, [], "全新内容。\n\n### 新题目", "", false,
+    "目标句。相邻句。\n\n### 标题", { path });
+  assert.equal(result.expectedText, "导语。目标句。相邻句。\r\n\r\n### 标题");
+  assert.equal(result.proposed, "导语。全新内容。\r\n\r\n### 新题目");
+  assert.equal(markdown.slice(0, result.from) + result.proposed + markdown.slice(result.to),
+    "导语。全新内容。\r\n\r\n### 新题目\r\n尾文");
+  const heading = plugin.resolveExampleApplyTarget(snapshot, [], "新标题", "", false, "标题", { path });
+  assert.equal(heading.proposed, "### 新标题");
+  for (const [source, target] of [["已修改的目标句。", path], ["目标句。", "C:/w/other/a.md"]]) {
+    assert.equal(plugin.resolveExampleApplyTarget(snapshot, [], "新文", "", false, source, { path: target }).ok, false);
+  }
+  const duplicate = { markdown: "开头原句结尾\n开头原句结尾", path };
+  assert.equal(plugin.resolveExampleApplyTarget(duplicate, [], "修改", "", false, "原句").ok, false);
+  const second = plugin.resolveExampleApplyTarget({ ...duplicate, selection: { from: 7, to: 13 } },
+    [], "修改", "", false, "原句");
+  assert.equal(second.startLine, 2);
+  assert.equal(second.proposed, "开头修改结尾");
+});
+
 test("Apply changes table cells or replaces exactly the bound table", () => {
   const before = "| 参数 | 取值 |\r\n| :--- | ---: |\r\n| 液面高度 | 10 |\r\n| 漏点深度 | 20 |";
   const after = "| 参数 | 取值 |\n| :--- | ---: |\n| 液面高度 | 15 |\n| 漏点深度 | 25 |\n| 直径 | 1 |";

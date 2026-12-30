@@ -500,6 +500,7 @@ function mountColumbiaWithMockHost(options) {
   let workspaceTabContribution = null;
   let currentDoc = docMarkdown;
   let currentSelection = selection || { from: 0, to: 0, text: "" };
+  let clock = 0;
 
   const dockHost = doc.createElement("div");
   dockHost.setAttribute("data-dock-host", "true");
@@ -598,6 +599,7 @@ function mountColumbiaWithMockHost(options) {
     clearInterval: win.clearInterval,
     console,
     Date,
+    performance: { now: () => (clock += 50) },
     Math,
     JSON,
     Map,
@@ -733,6 +735,11 @@ function continuationBackend() {
       emit({ method: "session/update", params: { update: {
         sessionUpdate: "tool_call_update", toolCallId: "edit-" + file, name: "edit",
         kind: "edit", status: "completed", locations: [{ path: file }], rawInput: { path: file },
+      } } });
+    },
+    reply(text) {
+      emit({ method: "session/update", params: { update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text },
       } } });
     },
     finish() {
@@ -1059,6 +1066,38 @@ test("E2E mock host: Apply auto-locates paraphrased block, sets Columbia title, 
     env.acceptReview(1);
     assert.ok(env.getDoc().startsWith("### 4.3.2 参数搜索边界与初值筛选（修订）\n"));
     assert.ok(!env.getDoc().includes("### 4.3.2 ### 4.3.2"));
+  } finally {
+    env.dispose();
+  }
+});
+
+test("E2E mock host: Apply keeps the send-time selection after the cursor moves", async () => {
+  const { env, acp } = continuationFixture({ initial: "导言\n### 1.2 原标题\n后文" });
+  try {
+    env.setSelection({ from: 11, to: 14, text: "原标题" });
+    env.mountUi();
+    await flushMicrotasks(40);
+    env.flushRaf(3);
+    const input = env.container.querySelector(".columbia-input");
+    input.textContent = "改写选中的标题";
+    input.dispatchEvent({ type: "input", bubbles: true });
+    env.container.querySelector('[data-action="send"]').dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks(100);
+    env.flushRaf(4);
+    assert.equal(env.getStored("sessions")[0].messages.at(-2).applySelection.text, "原标题");
+    env.setSelection({ from: 15, to: 17, text: "后文" });
+    acp.reply("> [!EXAMPLE]\n> ### 1.2 新标题");
+    acp.finish();
+    await flushMicrotasks(100);
+    env.flushRaf(40);
+    await flushMicrotasks(40);
+    env.flushRaf(4);
+    env.container.querySelector("[data-example-apply]").dispatchEvent({ type: "click", bubbles: true });
+    await flushMicrotasks();
+    const review = env.acceptReview();
+    assert.equal(review.expectedText, "### 1.2 原标题");
+    assert.equal(review.proposed, "### 1.2 新标题");
+    assert.equal(env.getDoc(), "导言\n### 1.2 新标题\n后文");
   } finally {
     env.dispose();
   }

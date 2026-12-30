@@ -20,7 +20,7 @@ Workspace writing assistant extension for Pagella.
 - **Context and commands** — Supports selections or current lines from the Markdown editor and mord preview (`Ctrl+L` / `Ask Columbia`), image and file attachments, multiple slash commands (`/`), skills (`$`), and custom `agent.md` profiles.
 - **Chronological timeline** — Renders thoughts, prose, tool calls, and inline question cards in arrival order; auto-expands active thoughts and groups consecutive tool calls into collapsible rows.
 - **Detached windows** — Keeps dropdowns, command completion, paste, dialogs, and the model menu scoped to the owning window.
-- **Writing examples** — Switch between Preview and Raw Markdown to copy examples into the editor.
+- **Writing examples** — Switch between Preview and Raw Markdown, or use Apply to locate the original text and review the change in the editor.
 - **Usage display** — Token breakdown (input, cache, reasoning, output) and read-only context indicator.
 
 ## Installation
