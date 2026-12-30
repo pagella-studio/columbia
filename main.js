@@ -6081,14 +6081,38 @@ function sameQuestionList(a, b) {
       return tw;
     }
 
+    function hasActiveThought(assistant) {
+      if (!assistant) return false;
+      const blocks = Array.isArray(assistant.timelineBlocks) ? assistant.timelineBlocks : [];
+      if (blocks.length > 0) {
+        const last = blocks.at(-1);
+        return Boolean(last && last.type === "thought" && !last.sealed);
+      }
+      return Boolean(assistant.thought && assistant.thoughtStartedAt && !assistant.thoughtDurationMs);
+    }
+
+    function extractAcpChunkText(content) {
+      if (typeof content === "string") return content;
+      if (Array.isArray(content)) {
+        return content.map((item) => extractAcpChunkText(item)).join("");
+      }
+      if (!content || typeof content !== "object") return "";
+      if (content.type === "text" && typeof content.text === "string") return content.text;
+      if (content.type === undefined && typeof content.text === "string") return content.text;
+      return "";
+    }
+
     function updateStreamingThoughtDom(tw) {
       if (disposed || activeSessionId !== tw.sessionId) return;
       const wrapper = Array.from(messagesEl.querySelectorAll(".columbia-msg-assistant"))
         .find((node) => node.dataset.messageId === tw.message.id);
       if (!wrapper) return;
+      const hasStructuredThoughts = Boolean(
+        wrapper.querySelector(".columbia-tl-thought, .columbia-wf-thought")
+      );
       const node = wrapper.querySelector(".columbia-tl-thought.is-streaming .columbia-thought-body")
         || wrapper.querySelector(".columbia-wf-thought.is-streaming .columbia-thought-body")
-        || wrapper.querySelector(".columbia-thought-body");
+        || (hasStructuredThoughts ? null : wrapper.querySelector(".columbia-thought-body"));
       if (!node) {
         queueRender();
         return;
@@ -6171,6 +6195,13 @@ function sameQuestionList(a, b) {
       const nextTlId = Array.isArray(assistant.timelineBlocks) ? assistant.timelineBlocks.at(-1)?.id : "";
       const nextTlWaiting = Array.isArray(assistant.timelineBlocks) ? Boolean(assistant.timelineBlocks.at(-1)?.waiting) : false;
       const tw = ensureThoughtTypewriter(run);
+      if (nextTlId && tw.activeBlockId !== nextTlId) {
+        tw.activeBlockId = nextTlId;
+        tw.shownUnits = 0;
+        tw.displayed = "";
+        tw.budget = 0;
+        tw.targetDirty = true;
+      }
       startThoughtTypewriter(tw);
       if (!hadThought || prevTlId !== nextTlId || prevTlWaiting !== nextTlWaiting) queueRender();
     }
@@ -7016,9 +7047,9 @@ function sameQuestionList(a, b) {
         return;
       }
       if (update.sessionUpdate === "agent_message_chunk") {
-        const text = update.content?.type === "text" ? update.content.text : "";
+        const text = extractAcpChunkText(update.content);
         if (text) {
-          if (turn.run.assistant.thought && turn.run.assistant.thoughtStartedAt && !turn.run.assistant.thoughtDurationMs) {
+          if (hasActiveThought(turn.run.assistant)) {
             finishThoughtTypewriter(turn.run.assistant);
             queueRender();
           }
@@ -7031,7 +7062,7 @@ function sameQuestionList(a, b) {
         return;
       }
       if (update.sessionUpdate === "agent_thought_chunk") {
-        const text = update.content?.type === "text" ? update.content.text : "";
+        const text = extractAcpChunkText(update.content);
         if (text) appendAssistantThought(turn.run, text, update.messageId || "");
         return;
       }
@@ -7088,6 +7119,9 @@ function sameQuestionList(a, b) {
             turn.run.assistant.questionsToolCallId = key;
             queueRender();
           }
+          if (hasActiveThought(turn.run.assistant)) {
+            finishThoughtTypewriter(turn.run.assistant);
+          }
           addOrUpdateTool(turn.run.assistant, key, {
             name: "提问确认",
             status: failed ? "error" : (done || statusRaw === "pending" ? "done" : "running"),
@@ -7119,6 +7153,9 @@ function sameQuestionList(a, b) {
           ? summarize(update.rawOutput, WORKFLOW_DETAIL_MAX_LEN)
           : "";
         const errorText = failed ? summarize(update.rawOutput?.error || update.rawOutput || title || "执行失败", WORKFLOW_DETAIL_MAX_LEN) : "";
+        if (hasActiveThought(turn.run.assistant)) {
+          finishThoughtTypewriter(turn.run.assistant);
+        }
         addOrUpdateTool(turn.run.assistant, key, {
           name, kind: toolKind, paths, detail,
           ...(inputSummary ? { inputSummary } : {}),
@@ -7420,7 +7457,7 @@ function sameQuestionList(a, b) {
                 if (data.type === "item.completed") appendAssistantThought(run, thoughtText, key);
               }
             } else if (item.type === "agent_message" && data.type === "item.completed") {
-              if (run.assistant.thought && run.assistant.thoughtStartedAt && !run.assistant.thoughtDurationMs) {
+              if (hasActiveThought(run.assistant)) {
                 finishThoughtTypewriter(run.assistant);
                 queueRender();
               }
@@ -7558,7 +7595,7 @@ function sameQuestionList(a, b) {
                   : (typeof data.content === "string" ? data.content : (typeof data.delta === "string" ? data.delta : ""));
                 if (thoughtText) appendAssistantThought(run, thoughtText, data.stepId || data.id || "");
               } else if (data.type === "text" && typeof data.text === "string") {
-                if (run.assistant.thought && run.assistant.thoughtStartedAt && !run.assistant.thoughtDurationMs) {
+                if (hasActiveThought(run.assistant)) {
                   finishThoughtTypewriter(run.assistant);
                   queueRender();
                 }
