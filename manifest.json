@@ -1,12 +1,26 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.3.8",
+  "version": "1.3.9",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "修复示例状态、并行权限请求与原生问答续答。",
+  "releaseNotes": "优化思考折叠与运行指示器，修复多段思考流式输出、上下文统计与悬停提示。",
   "changelog": [
+    {
+      "version": "1.3.9",
+      "date": "2026-12-30",
+      "summary": "优化思考折叠与运行指示器，修复多段思考流式输出、上下文统计与悬停提示",
+      "items": [
+        { "tag": "feat", "text": "回复完成后，连续的多步思考与工具调用自动合并折叠为一个摘要行，点击可展开查看完整过程（保留手动展开状态）。" },
+        { "tag": "ui", "text": "思考完成的内容自动收起；时间线耗时与左侧文字对齐；回复运行中时在消息头部及进行中的思考与工具组旁显示旋转指示器。" },
+        { "tag": "ui", "text": "上下文用量指示器悬停提示显示小数精度，并补充本会话累计 token 与缓存命中总量。" },
+        { "tag": "fix", "text": "修复多段思考（如 dsh 在正文或工具调用后再次输出 agent_thought_chunk）时打字机未停止或误写入旧思考块的问题，并兼容多种 ACP 文本块结构。" },
+        { "tag": "fix", "text": "修复 ACP 回合开始发送 used: 0 时覆盖清空上下文指示器的问题；补全 Codex / OpenAI 兼容 / DeepSeek 缓存与推理 token 字段解析并避免重复计算。" },
+        { "tag": "fix", "text": "更新悬停提示文本时避免在宿主已接管的节点上重新写入原生 title，防止弹出系统默认提示框。" },
+        { "tag": "fix", "text": "应用改写时按原文定位，并保留发送时的编辑器选区。" }
+      ]
+    },
     {
       "version": "1.3.8",
       "date": "2026-12-29",
