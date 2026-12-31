@@ -106,11 +106,16 @@
 }
 .columbia-brand { display: flex; align-items: center; gap: 7px; flex: none; }
 .columbia-logo {
-  width: 24px; height: 24px; border-radius: var(--pagella-radius-sm, 7px); display: grid; place-items: center;
-  background: transparent; color: var(--col-text); border: 0;
+  width: 24px; height: 24px; border-radius: 999px; display: grid; place-items: center;
+  background: transparent; color: var(--col-text); border: 1px solid transparent;
   overflow: hidden; flex: none;
 }
-.columbia-logo svg { width: 22px; height: 22px; display: block; }
+.columbia-logo svg { width: 19px; height: 19px; display: block; }
+.dark .columbia-logo {
+  background: color-mix(in srgb, #f4f4f5 86%, var(--col-bg));
+  color: #18181b;
+  border-color: rgba(255, 255, 255, 0.14);
+}
 .columbia-brand strong { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
 .columbia-top-controls { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; min-width: 0; }
 .columbia-recent-trigger[aria-expanded="true"] { background: var(--col-accent-soft); color: var(--col-text); }
@@ -128,10 +133,16 @@
 /* Empty state: restrained, no onboarding cards or suggestion buttons. */
 .columbia-welcome { max-width: 520px; margin: 12vh auto 0; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
 .columbia-welcome-badge {
-  width: 64px; height: 64px; border-radius: var(--pagella-radius-lg, 14px); display: grid; place-items: center;
-  background: transparent; color: var(--col-text); border: 0; overflow: hidden;
+  width: 64px; height: 64px; border-radius: 999px; display: grid; place-items: center;
+  background: transparent; color: var(--col-text); border: 1px solid transparent; overflow: hidden;
 }
-.columbia-welcome-badge svg { width: 60px; height: 60px; display: block; }
+.columbia-welcome-badge svg { width: 52px; height: 52px; display: block; }
+.dark .columbia-welcome-badge {
+  background: color-mix(in srgb, #f4f4f5 86%, var(--col-bg));
+  color: #18181b;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
 .columbia-welcome h2 { margin: 2px 0 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .columbia-welcome p { margin: 0; color: var(--col-muted); font-size: 11.5px; }
 .columbia-welcome .columbia-welcome-greeting { margin-top: 5px; max-width: 420px; color: var(--col-text); font-size: 13px; font-weight: 500; line-height: 1.75; letter-spacing: 0.01em; opacity: 0.92; }
