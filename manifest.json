@@ -1,12 +1,20 @@
 {
   "id": "columbia",
   "name": "Columbia",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "author": "Pagella Studio",
   "repository": "pagella-studio/columbia",
   "description": "工作区写作助手。安静地观察、思考，然后落笔。",
-  "releaseNotes": "升级 Tutor 教学提示词并提升前缀缓存命中率，优化对话消息排版，拆分模块化源码结构，并修正助手身份提示。",
+  "releaseNotes": "移除编辑器右键菜单与快捷键设置中的「用 Columbia 学习」入口。",
   "changelog": [
+    {
+      "version": "1.4.2",
+      "date": "2027-01-02",
+      "summary": "移除「用 Columbia 学习」右键菜单与快捷键入口",
+      "items": [
+        { "tag": "ui", "text": "移除编辑器右键菜单与快捷键设置中的「用 Columbia 学习」入口，Tutor 仍可从顶栏模式切换进入。" }
+      ]
+    },
     {
       "version": "1.4.1",
       "date": "2027-01-02",

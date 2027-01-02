@@ -15546,7 +15546,6 @@
       ? (expr, displayMode) => api.ui.renderMath(expr, Boolean(displayMode))
       : null;
     let app = null;
-    let pendingTutorEntry = false;
     let settingsReady = false;
     let settingsOk = false;
     const loadedSettings = api.storage.get("settings").then(raw => {
@@ -15582,11 +15581,6 @@
           }
           container.innerHTML = "";
           const next = createColumbiaApp(api, container, {
-            consumePendingTutor: () => {
-              const pending = pendingTutorEntry;
-              pendingTutorEntry = false;
-              return pending;
-            },
             rebuild: () => {
               if (!active || unloaded || mounted !== next) return;
               app = mount();
@@ -15665,21 +15659,6 @@
         app.focusComposer();
       }
     }
-    async function openTutorFromEditor() {
-      if (app && typeof app.enterTutorForCurrentDoc === "function") {
-        api.ui.openWorkspaceTab("assistant");
-        const started = await app.enterTutorForCurrentDoc();
-        if (started && app && typeof app.focusComposer === "function") app.focusComposer();
-        return;
-      }
-      const snapshot = api.editor?.getSnapshot?.() || null;
-      if (!snapshot || !String(snapshot.markdown ?? "").trim()) {
-        api.notify("当前文档为空，无法开始学习");
-        return;
-      }
-      pendingTutorEntry = true;
-      api.ui.openWorkspaceTab("assistant");
-    }
     api.registerEditorCommand({
       id: "add-to-chat",
       label: "Ask Columbia",
@@ -15704,20 +15683,6 @@
         if (!await loadedSettings || unloaded) return;
         await runtimeStore.settingsWrites;
         if (!unloaded && scope === scopeOf(resolveWorkspaceContext(api))) addSelectionToChat(snapshot);
-      },
-    });
-    api.registerEditorCommand({
-      id: "learn-with-columbia",
-      label: "用 Columbia 学习",
-      category: "Columbia",
-      showInEditorMenu: true,
-      run: async () => {
-        if (!settingsReady) {
-          if (!await loadedSettings || unloaded) return;
-          await runtimeStore.settingsWrites;
-        }
-        if (!settingsOk || unloaded) return;
-        await openTutorFromEditor();
       },
     });
     api.registerContextMenuItem?.({

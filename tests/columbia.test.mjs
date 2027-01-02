@@ -386,14 +386,11 @@ test("Columbia registers Add to Chat instead of the removed inline edit command"
     workspace: { getFolders: () => ["C:/A"] },
     ui: { openWorkspaceTab: (id) => opened.push(id) },
   });
-  assert.equal(commands.length, 2);
+  assert.equal(commands.length, 1);
   const addCommand = commands.find((command) => command.id === "add-to-chat");
   assert.ok(addCommand);
   assert.equal(addCommand.label, "Ask Columbia");
   assert.equal(addCommand.shortcut, "Ctrl+L");
-  const learnCommand = commands.find((command) => command.id === "learn-with-columbia");
-  assert.ok(learnCommand);
-  assert.equal(learnCommand.label, "用 Columbia 学习");
   assert.equal(menuItems.length, 1);
   assert.equal(menuItems[0].label, "Ask Columbia");
   assert.equal(menuItems[0].target, "file-tree");

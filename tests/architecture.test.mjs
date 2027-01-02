@@ -133,7 +133,7 @@ test("Pagella host loader contract executes built main.js identically to native 
   );
   assert.deepEqual(
     hostStub.recorded.editorCommands.map((c) => c.id),
-    ["add-to-chat", "learn-with-columbia"]
+    ["add-to-chat"]
   );
   assert.deepEqual(
     hostStub.recorded.contextMenuItems.map((m) => ({ id: m.id, target: m.target })),
