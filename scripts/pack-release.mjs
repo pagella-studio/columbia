@@ -4,18 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { buildMainJs, buildStylesCss } from "./build.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
-const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "manifest.json"), "utf8"));
-
-const id = String(manifest.id || "").trim();
-const version = String(manifest.version || "").trim();
-const repo = String(manifest.repository || `pagella-studio/${id}`).trim();
-if (!id || !version) {
-  console.error("manifest.json must declare non-empty id and version.");
-  process.exit(1);
-}
 
 const EXCLUDE_TOP = new Set([
   ".git",
@@ -23,8 +15,13 @@ const EXCLUDE_TOP = new Set([
   "release",
   "release-assets",
   "scripts",
+  "src",
+  "styles",
   "tests",
   "node_modules",
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
   ".gitignore",
   ".gitattributes",
   "AGENTS.md",
@@ -34,7 +31,7 @@ const EXCLUDE_TOP = new Set([
   "THIRD_PARTY_NOTICES.md",
 ]);
 
-function collectRuntimeFiles(dir, relBase = "", out = []) {
+export function collectRuntimeFiles(dir, relBase = "", out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === "__pycache__" || entry.name.endsWith(".pyc") || entry.name === ".DS_Store") continue;
     if (!relBase && EXCLUDE_TOP.has(entry.name)) continue;
@@ -49,7 +46,9 @@ function collectRuntimeFiles(dir, relBase = "", out = []) {
   return out.sort((a, b) => a.rel.localeCompare(b.rel, "en"));
 }
 
-// CRC-32 table for standard ZIP archives.
+const ZIP_FLAG_UTF8 = 0x0800;
+const ZIP_METHOD_DEFLATE = 8;
+
 const crcTable = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
   let c = i;
@@ -76,8 +75,8 @@ function buildZip(entries) {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
-    local.writeUInt16LE(8, 8); // deflate
+    local.writeUInt16LE(ZIP_FLAG_UTF8, 6);
+    local.writeUInt16LE(ZIP_METHOD_DEFLATE, 8);
     local.writeUInt16LE(0, 10);
     local.writeUInt16LE(0, 12);
     local.writeUInt32LE(crc, 14);
@@ -91,8 +90,8 @@ function buildZip(entries) {
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(ZIP_FLAG_UTF8, 8);
+    central.writeUInt16LE(ZIP_METHOD_DEFLATE, 10);
     central.writeUInt16LE(0, 12);
     central.writeUInt16LE(0, 14);
     central.writeUInt32LE(crc, 16);
@@ -124,36 +123,72 @@ function buildZip(entries) {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
-const files = collectRuntimeFiles(repoRoot);
-const zipBuffer = buildZip(files);
-const releaseDir = path.join(repoRoot, "release");
-fs.mkdirSync(releaseDir, { recursive: true });
+function main() {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "manifest.json"), "utf8"));
+  const id = String(manifest.id || "").trim();
+  const version = String(manifest.version || "").trim();
+  const repo = String(manifest.repository || `pagella-studio/${id}`).trim();
+  if (!id || !version) {
+    console.error("manifest.json must declare non-empty id and version.");
+    process.exit(1);
+  }
 
-const tag = `v${version}`;
-const zipName = `${id}-${tag}.zip`;
-const zipPath = path.join(releaseDir, zipName);
-fs.writeFileSync(zipPath, zipBuffer);
+  const builtJs = buildMainJs().output;
+  const mainJsPath = path.join(repoRoot, "main.js");
+  const currentJs = fs.existsSync(mainJsPath)
+    ? fs.readFileSync(mainJsPath, "utf8").replace(/\r\n/g, "\n")
+    : "";
+  if (currentJs !== builtJs) {
+    console.error("main.js is out of date with src/. Run 'node scripts/build.mjs' before packing.");
+    process.exit(1);
+  }
+  const cssResult = buildStylesCss();
+  if (cssResult) {
+    const stylesCssPath = path.join(repoRoot, "styles.css");
+    const currentCss = fs.existsSync(stylesCssPath)
+      ? fs.readFileSync(stylesCssPath, "utf8").replace(/\r\n/g, "\n")
+      : "";
+    if (currentCss !== cssResult.output) {
+      console.error("styles.css is out of date with styles/. Run 'node scripts/build.mjs' before packing.");
+      process.exit(1);
+    }
+  }
 
-const sha256 = crypto.createHash("sha256").update(zipBuffer).digest("hex");
-const releaseManifest = {
-  schemaVersion: 1,
-  generatedAt: new Date().toISOString(),
-  id,
-  name: String(manifest.name || id),
-  version,
-  author: String(manifest.author || "Pagella Studio"),
-  repository: repo,
-  description: String(manifest.description || ""),
-  releaseNotes: String(manifest.releaseNotes || manifest.changelog?.[0]?.summary || ""),
-  changelog: Array.isArray(manifest.changelog) ? manifest.changelog : [],
-  package: {
-    filename: zipName,
-    url: `https://github.com/${repo}/releases/download/${tag}/${zipName}`,
-    sha256,
-    size: zipBuffer.length,
-  },
-};
+  const files = collectRuntimeFiles(repoRoot);
+  const zipBuffer = buildZip(files);
+  const releaseDir = path.join(repoRoot, "release");
+  fs.mkdirSync(releaseDir, { recursive: true });
 
-const outManifest = path.join(releaseDir, "plugin-manifest.json");
-fs.writeFileSync(outManifest, JSON.stringify(releaseManifest, null, 2) + "\n", "utf8");
-console.log(`[pack] ${zipName} (${zipBuffer.length} bytes, ${files.length} files, sha256=${sha256})`);
+  const tag = `v${version}`;
+  const zipName = `${id}-${tag}.zip`;
+  const zipPath = path.join(releaseDir, zipName);
+  fs.writeFileSync(zipPath, zipBuffer);
+
+  const sha256 = crypto.createHash("sha256").update(zipBuffer).digest("hex");
+  const releaseManifest = {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    id,
+    name: String(manifest.name || id),
+    version,
+    author: String(manifest.author || "Pagella Studio"),
+    repository: repo,
+    description: String(manifest.description || ""),
+    releaseNotes: String(manifest.releaseNotes || manifest.changelog?.[0]?.summary || ""),
+    changelog: Array.isArray(manifest.changelog) ? manifest.changelog : [],
+    package: {
+      filename: zipName,
+      url: `https://github.com/${repo}/releases/download/${tag}/${zipName}`,
+      sha256,
+      size: zipBuffer.length,
+    },
+  };
+
+  const outManifest = path.join(releaseDir, "plugin-manifest.json");
+  fs.writeFileSync(outManifest, JSON.stringify(releaseManifest, null, 2) + "\n", "utf8");
+  console.log(`[pack] ${zipName} (${zipBuffer.length} bytes, ${files.length} files, sha256=${sha256})`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  main();
+}

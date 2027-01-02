@@ -3024,6 +3024,82 @@ test("Tutor prompt includes the complete source and distinct onboarding and node
   assert.equal(forced.prompt.includes(sourceText), true);
 });
 
+test("Tutor pedagogy prompt covers adult intuition-first teaching, multimodal aids, and stage isolation", () => {
+  const project = {
+    schemaVersion: 1,
+    id: "tutor-pedagogy",
+    title: "测试文稿",
+    scope: "scope",
+    sourcePath: "C:/ws/paper.md",
+    sourceName: "paper.md",
+    sourceRoot: "C:/ws",
+    sourceText: "# 1 引言\n正文。",
+    sourceHash: "h1",
+    planTitle: "路径",
+    planSummary: "起点：不熟偏微分；目标：看懂公式推导。",
+    acceptedPlanHash: "acc",
+    nodes: [
+      { id: "n1", key: "n1", title: "核心机制", goal: "看懂推导", summary: "说明", sourceRefs: ["# 1 引言"], prerequisiteIds: [], sessionId: "s1" },
+    ],
+    onboardingSessionId: "s0",
+    activeNodeId: "n1",
+    revision: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const onboardingText = plugin.buildTutorRulesContext(project, { tutor: { projectId: "tutor-pedagogy", role: "onboarding" } });
+  assert.match(onboardingText, /你是 Columbia，正在“学习”模式中工作/);
+  assert.match(onboardingText, /跨领域外行，而不是小孩/);
+  assert.match(onboardingText, /高信噪比诊断问题/);
+  assert.match(onboardingText, /认知依赖建图/);
+  assert.match(onboardingText, /跨节点画像继承/);
+  assert.doesNotMatch(onboardingText, /【写法校准（反模式对照）】/);
+
+  const branchText = plugin.buildTutorRulesContext(project, { tutor: { projectId: "tutor-pedagogy", role: "branch", nodeId: "n1" } });
+  assert.match(branchText, /真实前置缺口/);
+  assert.match(branchText, /认知依赖组织/);
+  assert.doesNotMatch(branchText, /【写法校准（反模式对照）】/);
+
+  const nodeText = plugin.buildTutorRulesContext(project, { tutor: { projectId: "tutor-pedagogy", role: "node", nodeId: "n1" } });
+  assert.match(nodeText, /【主动教学与多模态表达手段】/);
+  assert.match(nodeText, /ASCII\/Unicode/);
+  assert.match(nodeText, /代码演示/);
+  assert.match(nodeText, /不要输出裸 HTML\/SVG 或 mermaid 围栏/);
+  assert.match(nodeText, /禁维基百科式倒序/);
+  assert.match(nodeText, /首轮新引入的核心抽象术语不超过 3 个/);
+  assert.match(nodeText, /行动者与动作清晰/);
+  assert.match(nodeText, /类比必回收/);
+  assert.match(nodeText, /公式、符号与推导跳步桥接/);
+  assert.match(nodeText, /易混概念辨析与图表\/表格拆解/);
+  assert.match(nodeText, /证据强弱与论证辨析/);
+  assert.match(nodeText, /长难句与抽象段落细读/);
+  assert.match(nodeText, /多轮同一锚点递进/);
+  assert.match(nodeText, /静默错误规则审计/);
+  assert.match(nodeText, /不要启用硬停机逼用户作答/);
+  assert.match(nodeText, /条件微扰动小思考/);
+  assert.match(nodeText, /"multi":false,"options":\["不知道 \/ 没学过"/);
+  assert.match(nodeText, /【写法校准（反模式对照）】/);
+
+  const agentPrompt = plugin.buildChatPromptWithMeta(
+    { getRules: () => ({}), getSettings: () => ({}), editor: { getSnapshot: () => null }, workspace: { getFolders: () => [], getOpenTabs: () => [] } },
+    { provider: "deepseek", conversationId: "", rulesFingerprint: "", replayHistory: false, messages: [] },
+    "你好",
+  );
+  assert.match(agentPrompt.prompt, /你是 Columbia，运行在 Pagella 中的工作区写作助手/);
+
+  const sourceEndMarker = "COLUMBIA_TUTOR_SOURCE>>>";
+  const prefixOf = (text) => text.slice(0, text.indexOf(sourceEndMarker) + sourceEndMarker.length);
+  const onboardingPrefix = prefixOf(onboardingText);
+  assert.ok(onboardingPrefix.endsWith(sourceEndMarker));
+  assert.equal(prefixOf(branchText), onboardingPrefix, "branch must share exact prefix including full source");
+  assert.equal(prefixOf(nodeText), onboardingPrefix, "node must share exact prefix including full source");
+  for (const [label, text] of [["onboarding", onboardingText], ["branch", branchText], ["node", nodeText]]) {
+    const tail = text.slice(text.indexOf(sourceEndMarker) + sourceEndMarker.length);
+    assert.match(tail, /columbia-source:逐字原文/, `${label} should repeat a short columbia-source anchor after full source`);
+  }
+});
+
 test("Tutor sessions use read-only provider configuration without mutating user settings", () => {
   const agy = { executable: "agy", model: "m", effort: "high", mode: "auto", sandbox: false };
   const codex = { executable: "codex", model: "x", permission: "danger-full-access" };

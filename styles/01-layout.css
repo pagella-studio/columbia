@@ -1,0 +1,309 @@
+.columbia,
+.columbia-settings-page,
+.columbia-dropdown-menu {
+  --col-bg: var(--surface-0, #ffffff);
+  --col-panel: var(--surface-1, #f4f4f5);
+  --col-raised: var(--surface-0, #ffffff);
+  --col-border: var(--border-subtle, #e4e4e7);
+  --col-input-border: var(--col-border);
+  --col-text: var(--text-primary, #18181b);
+  --col-muted: var(--text-secondary, #52525b);
+  --col-inverse-bg: var(--pagella-primary, #18181b);
+  --col-inverse-fg: var(--pagella-on-primary, #ffffff);
+  --col-accent: var(--pagella-accent, #18181b);
+  --col-accent-soft: var(--pagella-accent-fill, #ebebee);
+  --col-focus: var(--col-accent);
+  --col-danger: var(--pagella-danger, #dc2626);
+  --col-danger-fill: var(--pagella-danger-fill, rgba(220, 38, 38, 0.1));
+  --col-on-danger: var(--pagella-on-danger, #ffffff);
+  --col-ok: var(--pagella-ok, #15803d);
+  --col-ok-fill: var(--pagella-ok-fill, rgba(22, 163, 74, 0.11));
+  --col-tutor-main: #4f6f91;
+  --col-tutor-branch: #ad6b42;
+  --col-tutor-group: #3f7f76;
+}
+
+.dark :is(.columbia, .columbia-settings-page, .columbia-dropdown-menu) {
+  --col-bg: var(--surface-0, #19191b);
+  --col-panel: var(--surface-1, #141416);
+  --col-raised: var(--surface-0, #19191b);
+  --col-border: var(--border-subtle, #2a2a2e);
+  --col-text: var(--text-primary, #f4f4f5);
+  --col-muted: var(--text-secondary, #a1a1aa);
+  --col-inverse-bg: var(--pagella-primary, #d4d4d8);
+  --col-inverse-fg: var(--pagella-on-primary, #141416);
+  --col-accent: var(--pagella-accent, #e4e4e7);
+  --col-accent-soft: var(--pagella-accent-fill, #262629);
+  --col-danger: var(--pagella-danger, #f87171);
+  --col-danger-fill: var(--pagella-danger-fill, rgba(248, 113, 113, 0.12));
+  --col-on-danger: var(--pagella-on-danger, #18181b);
+  --col-ok: var(--pagella-ok, #4ade80);
+  --col-ok-fill: var(--pagella-ok-fill, rgba(74, 222, 128, 0.12));
+  --col-tutor-main: #86a9cf;
+  --col-tutor-branch: #d99a70;
+  --col-tutor-group: #73b8ad;
+}
+
+.columbia {
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--col-panel);
+  color: var(--col-text);
+  font-size: 12.5px;
+}
+
+
+.columbia button, .columbia select, .columbia input, .columbia textarea { font: inherit; }
+.columbia select, .columbia input, .columbia textarea { color: inherit; }
+.columbia button { cursor: pointer; }
+.columbia button:disabled { opacity: 0.32; cursor: default; }
+
+/* Top bar: auto-hidden overlay with recent sessions and icon actions. */
+.columbia-top-chrome {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  pointer-events: none;
+}
+.columbia-top-hotspot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  pointer-events: auto;
+}
+.columbia-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-height: 36px;
+  margin-inline: 10px;
+  padding: 2px 3px;
+  background: color-mix(in oklab, var(--col-panel) 90%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--col-border);
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 10%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, -100%, 0);
+  transition: transform 180ms cubic-bezier(0.4, 0, 1, 1), opacity 140ms ease;
+}
+.columbia-top-chrome.is-visible .columbia-top,
+.columbia-top-chrome:focus-within .columbia-top,
+.columbia-top-chrome:has([aria-expanded="true"]) .columbia-top {
+  pointer-events: auto;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .columbia-top { transition: none; }
+}
+.columbia-brand { display: flex; align-items: center; gap: 7px; flex: none; }
+.columbia-logo {
+  width: 24px; height: 24px; border-radius: 999px; display: grid; place-items: center;
+  background: transparent; color: var(--col-text); border: 1px solid transparent;
+  overflow: hidden; flex: none;
+}
+.columbia-logo svg { width: 19px; height: 19px; display: block; }
+.dark .columbia-logo {
+  background: color-mix(in srgb, #f4f4f5 86%, var(--col-bg));
+  color: #18181b;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.columbia-brand strong { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
+.columbia-top-controls { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; min-width: 0; }
+.columbia-recent-trigger[aria-expanded="true"] { background: var(--col-accent-soft); color: var(--col-text); }
+.columbia-icon-btn {
+  width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: var(--pagella-radius-sm, 7px); background: transparent; color: var(--col-muted); line-height: 0;
+}
+.columbia-icon-btn svg { width: 16px; height: 16px; display: block; flex: none; stroke-width: 1.55; }
+.columbia-icon-btn:hover:not(:disabled) { background: var(--col-accent-soft); color: var(--col-text); }
+
+.columbia-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--col-panel); }
+.columbia-messages { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 18px 24px 14px; }
+.columbia-loading { height: 100%; display: grid; place-items: center; color: var(--col-muted); }
+
+/* Empty state: restrained, no onboarding cards or suggestion buttons. */
+.columbia-welcome { max-width: 520px; margin: 12vh auto 0; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.columbia-welcome-badge {
+  width: 64px; height: 64px; border-radius: 999px; display: grid; place-items: center;
+  background: transparent; color: var(--col-text); border: 1px solid transparent; overflow: hidden;
+}
+.columbia-welcome-badge svg { width: 52px; height: 52px; display: block; }
+.dark .columbia-welcome-badge {
+  background: color-mix(in srgb, #f4f4f5 86%, var(--col-bg));
+  color: #18181b;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+.columbia-welcome h2 { margin: 2px 0 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.columbia-welcome p { margin: 0; color: var(--col-muted); font-size: 11.5px; }
+.columbia-welcome .columbia-welcome-greeting { margin-top: 5px; max-width: 420px; color: var(--col-text); font-size: 13px; font-weight: 500; line-height: 1.75; letter-spacing: 0.01em; opacity: 0.92; }
+.columbia-welcome .columbia-welcome-meta { color: var(--col-muted); font-size: 11.5px; opacity: 0.78; }
+.columbia-tutor-start-gate {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+.columbia-tutor-start-gate h2 { margin: 2px 0 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.columbia-tutor-start-gate p { margin: 0; color: var(--col-muted); font-size: 11.5px; }
+.columbia-tutor-start-btn { height: 32px; padding: 0 22px; font-size: 12px; }
+
+/* Quiet rename dialog: a private label for each conversation. */
+.columbia-rename-layer {
+  position: absolute; inset: 0; z-index: 40; display: flex; justify-content: center; align-items: flex-start;
+  padding: 13vh 16px 16px; background: rgba(8, 8, 10, 0.42); backdrop-filter: blur(2px);
+}
+.columbia-rename-dialog {
+  width: min(420px, 100%); display: flex; flex-direction: column; gap: 10px; padding: 16px;
+  border: 1px solid var(--col-border); border-radius: var(--pagella-radius-lg, 15px); background: var(--col-raised); color: var(--col-text);
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.32), 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.columbia-rename-head h3 { margin: 0 0 5px; font-size: 13.5px; font-weight: 600; letter-spacing: 0.01em; }
+.columbia-rename-head p { margin: 0; color: var(--col-muted); font-size: 11.5px; line-height: 1.6; }
+.columbia-rename-input {
+  width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--col-border); border-radius: var(--pagella-radius-sm, 7px);
+  outline: none; background: var(--col-panel); color: var(--col-text); font-size: 12.5px;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+.columbia-rename-input::placeholder { color: var(--col-muted); opacity: 0.62; }
+.columbia-rename-input:focus { border-color: var(--col-accent); box-shadow: 0 0 0 2px var(--col-accent-soft); }
+.columbia-rename-status { min-height: 16px; color: var(--col-muted); font-size: 11px; line-height: 1.5; }
+.columbia-rename-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 1px; }
+.columbia-rename-btn {
+  height: 29px; padding: 0 11px; border: 1px solid var(--col-border); border-radius: var(--pagella-radius-sm, 7px);
+  background: transparent; color: var(--col-text); font-size: 11.5px; white-space: nowrap;
+  transition: background 120ms, color 120ms, opacity 120ms;
+}
+.columbia-rename-btn:hover:not(:disabled) { background: var(--col-panel); }
+.columbia-rename-btn[data-rename="smart"] { margin-right: auto; padding-left: 4px; border-color: transparent; color: var(--col-muted); }
+.columbia-rename-btn[data-rename="smart"]:hover:not(:disabled) { color: var(--col-text); background: transparent; }
+.columbia-rename-btn.primary { border-color: transparent; background: var(--col-inverse-bg); color: var(--col-inverse-fg); font-weight: 500; }
+.columbia-rename-btn.primary:hover:not(:disabled) { background: var(--col-inverse-bg); opacity: 0.88; }
+.columbia-tutor-node-menu {
+  position: absolute;
+  z-index: 80;
+  min-width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border: 1px solid var(--col-border);
+  border-radius: var(--pagella-radius-md, 10px);
+  background: var(--col-raised);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 16%, transparent), 0 2px 6px color-mix(in srgb, #000 8%, transparent);
+  color: var(--col-text);
+}
+.columbia-tutor-tooltip {
+  position: absolute;
+  z-index: 30;
+  max-width: min(320px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-subtle, var(--col-border));
+  border-radius: var(--pagella-radius-sm, 7px);
+  background: var(--surface-0, var(--col-raised));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.06);
+  color: var(--text-primary, var(--col-text));
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.columbia-tutor-tooltip[hidden] { display: none; }
+.dark .columbia-tutor-tooltip {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+.columbia-tutor-tooltip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.columbia-tutor-tooltip-title,
+.columbia-tutor-tooltip-line {
+  color: var(--text-muted, var(--col-muted));
+  font-size: 10px;
+  line-height: 1.25;
+}
+.columbia-tutor-tooltip-title { font-weight: 600; letter-spacing: 0.03em; }
+.columbia-tutor-tooltip-line { font-variant-numeric: tabular-nums; }
+.columbia-tutor-tooltip-ref {
+  max-width: 300px;
+  color: var(--text-primary, var(--col-text));
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.columbia-tutor-node-menu button {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--pagella-radius-sm, 7px);
+  background: transparent;
+  color: var(--col-text);
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.columbia-tutor-node-menu button:hover,
+.columbia-tutor-node-menu button:focus-visible {
+  background: var(--col-accent-soft);
+  outline: none;
+}
+.columbia-tutor-blank-menu {
+  position: absolute;
+  z-index: 80;
+  min-width: 196px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border: 1px solid var(--col-border);
+  border-radius: var(--pagella-radius-md, 10px);
+  background: var(--col-raised);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 16%, transparent), 0 2px 6px color-mix(in srgb, #000 8%, transparent);
+  color: var(--col-text);
+}
+.columbia-tutor-blank-menu button {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--pagella-radius-sm, 7px);
+  background: transparent;
+  color: var(--col-text);
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.columbia-tutor-blank-menu button:hover:not(:disabled),
+.columbia-tutor-blank-menu button:focus-visible {
+  background: var(--col-accent-soft);
+  outline: none;
+}
